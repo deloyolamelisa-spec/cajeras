@@ -676,18 +676,21 @@ export const RankingView: React.FC<RankingViewProps> = ({
           sucursalNombre: item.sucursal.nombre,
           cajera: item.sucursal.responsable_caja,
           tipo: 'Techo de gasto excedido',
-          detalle: `Exceso de ${formatCurrencyClean(item.excesoDinero)} (+${formatPercent(item.excesoPorcentaje)}) sobre límite`,
+          detalle: `Excedido por: +${formatMXN(item.excesoDinero, 2)} (${formatPercent(item.pctUsoPresupuesto, 1)} del techo)`,
           severity: 'danger',
           targetSection: 'gastos',
         });
       } else if (item.alertaPreventivaPresupuesto) {
+        const disponible = roundMoney2(
+          Math.max(0, item.gastoPresupuestoTotal - item.gastoRealTotal)
+        );
         alerts.push({
           id: `alert-gasto-prev-${item.sucursal.id}`,
           sucursalId: item.sucursal.id,
           sucursalNombre: item.sucursal.nombre,
           cajera: item.sucursal.responsable_caja,
           tipo: 'Alerta preventiva gasto (≥85%)',
-          detalle: `${formatCurrencyClean(item.gastoRealTotal)} de ${formatCurrencyClean(item.gastoPresupuestoTotal)} (${formatPercent(item.pctUsoPresupuesto, 1)} usado)`,
+          detalle: `${formatMXN(item.gastoRealTotal, 2)} / ${formatMXN(item.gastoPresupuestoTotal, 2)} (${formatPercent(item.pctUsoPresupuesto, 1)}) · Disponible: ${formatMXN(disponible, 2)}`,
           severity: 'warn',
           targetSection: 'gastos',
         });
@@ -746,7 +749,10 @@ export const RankingView: React.FC<RankingViewProps> = ({
           if (a.excedioPresupuesto !== b.excedioPresupuesto) {
             return a.excedioPresupuesto ? 1 : -1;
           }
-          return a.pctUsoPresupuesto - b.pctUsoPresupuesto;
+          if (Math.abs(a.pctUsoPresupuesto - b.pctUsoPresupuesto) > 0.001) {
+            return a.pctUsoPresupuesto - b.pctUsoPresupuesto;
+          }
+          return a.gastoRealTotal - b.gastoRealTotal;
         }
         case 'refrendos':
           if (Math.abs(b.pctRefrendos - a.pctRefrendos) > 0.001) {
@@ -788,23 +794,23 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 ? 'good'
                 : 'warn',
         };
-      case 'gastos':
+      case 'gastos': {
+        const margen = roundMoney2(
+          s.gastoPresupuestoTotal - s.gastoRealTotal
+        );
         return {
           pct: Math.min(100, s.pctUsoPresupuesto),
-          display: s.excedioPresupuesto
-            ? `${formatCurrencyClean(s.gastoRealTotal)} / ${formatCurrencyClean(s.gastoPresupuestoTotal)} (+${formatPercent(s.excesoPorcentaje)})`
-            : `${formatCurrencyClean(s.gastoRealTotal)} / ${formatCurrencyClean(s.gastoPresupuestoTotal)} (${formatPercent(s.pctUsoPresupuesto, 1)})`,
+          display: `${formatMXN(s.gastoRealTotal, 2)} / ${formatMXN(s.gastoPresupuestoTotal, 2)} (${formatPercent(s.pctUsoPresupuesto, 1)} del techo)`,
           status: s.excedioPresupuesto
-            ? 'Techo excedido'
-            : s.alertaPreventivaPresupuesto
-              ? 'Alerta preventiva (≥85%)'
-              : 'Dentro del límite',
+            ? `Excedido por: +${formatMXN(s.excesoDinero, 2)}`
+            : `Disponible: ${formatMXN(margen, 2)}`,
           tone: s.excedioPresupuesto
             ? 'danger'
             : s.alertaPreventivaPresupuesto
               ? 'warn'
               : 'good',
         };
+      }
       case 'refrendos': {
         const diff = roundMoney2(s.montoRefrendos - s.refrendosMeta);
         return {
@@ -999,9 +1005,13 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 setFechaDesde(todayStr);
                 setFechaHasta(todayStr);
               }}
-              className="px-2.5 py-1.5 rounded-xl border border-[#E6DDF5] bg-[#FAF8FC] hover:bg-[#F3ECFC] text-[11px] font-semibold text-[#5B21B6]"
+              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition-colors ${
+                fechaDesde === todayStr && fechaHasta === todayStr
+                  ? 'border-[#7C3AED] bg-[#7C3AED] text-white'
+                  : 'border-[#E6DDF5] bg-[#FAF8FC] hover:bg-[#F3ECFC] text-[#5B21B6]'
+              }`}
             >
-              Hoy
+              Día (Hoy)
             </button>
             <button
               type="button"
@@ -1009,9 +1019,16 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 setFechaDesde(`${todayStr.slice(0, 7)}-01`);
                 setFechaHasta(todayStr);
               }}
-              className="px-2.5 py-1.5 rounded-xl border border-[#E6DDF5] bg-[#FAF8FC] hover:bg-[#F3ECFC] text-[11px] font-semibold text-[#5B21B6]"
+              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition-colors ${
+                !(fechaDesde === todayStr && fechaHasta === todayStr) &&
+                (!hasDateRange ||
+                  (fechaDesde === `${todayStr.slice(0, 7)}-01` &&
+                    fechaHasta === todayStr))
+                  ? 'border-[#7C3AED] bg-[#7C3AED] text-white'
+                  : 'border-[#E6DDF5] bg-[#FAF8FC] hover:bg-[#F3ECFC] text-[#5B21B6]'
+              }`}
             >
-              Este mes
+              Mes actual
             </button>
             {hasDateRange && (
               <button
@@ -1042,7 +1059,11 @@ export const RankingView: React.FC<RankingViewProps> = ({
                   (mt) => mt.sucursal_id === targetSum.sucursal.id
                 );
                 setAdjustFeedback(null);
-                setAdjustTab('metas');
+                setAdjustTab(
+                  criterion === 'gastos' || criterion === 'refrendos'
+                    ? 'montos'
+                    : 'metas'
+                );
                 setAdjustMetaForm({
                   meta_llamadas_diarias: String(
                     m?.meta_llamadas_diarias ??
@@ -1135,11 +1156,27 @@ export const RankingView: React.FC<RankingViewProps> = ({
                       : 'Todas dentro del límite'}
               </span>
               <span className="font-mono-num text-[11px] text-[#6E5F87]">
-                {formatCurrencyClean(totals.totalGastosReal)} /{' '}
-                {formatCurrencyClean(totals.totalGastosTecho)}
+                {formatMXN(totals.totalGastosReal, 2)} /{' '}
+                {formatMXN(totals.totalGastosTecho, 2)}
               </span>
             </div>
           </div>
+          {totals.totalGastosTecho > 0 && (() => {
+            const diffGasto = roundMoney2(
+              totals.totalGastosTecho - totals.totalGastosReal
+            );
+            return (
+              <p
+                className={`mt-1 text-[11px] font-mono-num font-semibold ${
+                  diffGasto < 0 ? 'text-[#BE123C]' : 'text-[#15803D]'
+                }`}
+              >
+                {diffGasto < 0
+                  ? `Excedido por: +${formatMXN(Math.abs(diffGasto), 2)}`
+                  : `Disponible: ${formatMXN(diffGasto, 2)}`}
+              </p>
+            );
+          })()}
         </div>
 
         <div className="bg-white rounded-2xl border border-[#EAE3F5] p-5">
@@ -1316,7 +1353,9 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 ? 'bg-[#E11D48]'
                 : metric.tone === 'warn'
                   ? 'bg-[#D97706]'
-                  : 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899]';
+                  : criterion === 'gastos'
+                    ? 'bg-gradient-to-r from-[#34D399] to-[#16A34A]'
+                    : 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899]';
 
             return (
               <div
@@ -2018,28 +2057,38 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     </td>
 
                     <td className="py-3.5 px-4 text-right tabular-nums">
-                      <div className="font-mono-num font-medium text-[#1F172B]">
-                        {formatCurrencyClean(item.gastoRealTotal)}
-                        <span className="text-xs text-[#8B7CA5]">
-                          {' '}
-                          / {formatCurrencyClean(item.gastoPresupuestoTotal)}
-                        </span>
-                      </div>
-                      {item.excedioPresupuesto ? (
-                        <div className="text-xs font-semibold text-[#BE123C]">
-                          +{formatCurrencyClean(item.excesoDinero)} (+
-                          {formatPercent(item.excesoPorcentaje)}) excedido
-                        </div>
-                      ) : item.alertaPreventivaPresupuesto ? (
-                        <div className="text-xs font-semibold text-[#B45309]">
-                          Alerta preventiva ({formatPercent(item.pctUsoPresupuesto, 1)})
-                        </div>
-                      ) : (
-                        <div className="text-xs text-[#15803D]">
-                          Dentro del límite (
-                          {formatPercent(item.pctUsoPresupuesto, 0)})
-                        </div>
-                      )}
+                      {(() => {
+                        const margen = roundMoney2(
+                          item.gastoPresupuestoTotal - item.gastoRealTotal
+                        );
+                        return (
+                          <>
+                            <div className="font-mono-num font-medium text-[#1F172B]">
+                              {formatMXN(item.gastoRealTotal, 2)}
+                              <span className="text-xs text-[#8B7CA5]">
+                                {' '}
+                                / {formatMXN(item.gastoPresupuestoTotal, 2)}
+                              </span>
+                            </div>
+                            {item.excedioPresupuesto ? (
+                              <div className="text-xs font-semibold text-[#BE123C]">
+                                {formatPercent(item.pctUsoPresupuesto, 1)} · Excedido por: +
+                                {formatMXN(item.excesoDinero, 2)}
+                              </div>
+                            ) : item.alertaPreventivaPresupuesto ? (
+                              <div className="text-xs font-semibold text-[#B45309]">
+                                {formatPercent(item.pctUsoPresupuesto, 1)} · Disponible:{' '}
+                                {formatMXN(margen, 2)}
+                              </div>
+                            ) : (
+                              <div className="text-xs font-medium text-[#15803D]">
+                                {formatPercent(item.pctUsoPresupuesto, 1)} · Disponible:{' '}
+                                {formatMXN(margen, 2)}
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
                     </td>
 
                     <td className="py-3.5 px-4 text-right tabular-nums">
@@ -2199,11 +2248,35 @@ export const RankingView: React.FC<RankingViewProps> = ({
           sucursales.find((s) => s.id === adjustModalBranchId);
         if (!branchObj) return null;
 
+        const activeFinanceMonthPrefix = hasDateRange
+          ? ''
+          : filterAnio !== 'todos' && filterMes !== 'todos'
+            ? `${filterAnio}-${filterMes}`
+            : filterMes !== 'todos'
+              ? `${todayStr.slice(0, 4)}-${filterMes}`
+              : filterAnio !== 'todos'
+                ? filterAnio
+                : todayStr.slice(0, 7);
+
+        const defaultTargetFecha = fechaHasta
+          ? fechaHasta
+          : activeFinanceMonthPrefix.length === 7
+            ? activeFinanceMonthPrefix === todayStr.slice(0, 7)
+              ? todayStr
+              : `${activeFinanceMonthPrefix}-01`
+            : todayStr;
+
         const branchMovements = gastosYRefrendos
           .filter((r) => {
             if (!matchesSucursalRecord(r, branchObj)) return false;
-            if (fechaDesde && (r.fecha || '') < fechaDesde) return false;
-            if (fechaHasta && (r.fecha || '') > fechaHasta) return false;
+            if (hasDateRange) {
+              if (fechaDesde && (r.fecha || '') < fechaDesde) return false;
+              if (fechaHasta && (r.fecha || '') > fechaHasta) return false;
+              return true;
+            }
+            if (activeFinanceMonthPrefix) {
+              return (r.fecha || '').startsWith(activeFinanceMonthPrefix);
+            }
             return true;
           })
           .sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
@@ -2266,72 +2339,106 @@ export const RankingView: React.FC<RankingViewProps> = ({
           tipo: 'Refrendo' | 'Gasto'
         ) => {
           if (!onCreateGastoORefrendo) return;
+          const rawInput =
+            tipo === 'Refrendo' ? targetAccumRefrendos : targetAccumGastos;
+          if (!rawInput.trim()) return;
           const currentSum =
             tipo === 'Refrendo'
               ? branchSummary?.montoRefrendos || 0
               : branchSummary?.gastoRealTotal || 0;
-          const desired = parseMoneyInput(
-            tipo === 'Refrendo' ? targetAccumRefrendos : targetAccumGastos
-          );
+          const desired = parseMoneyInput(rawInput);
           const delta = roundMoney2(desired - currentSum);
           if (Math.abs(delta) < 0.01) {
             setAdjustFeedback({
               type: 'success',
-              message: `El acumulado de ${tipo.toLowerCase()}s ya coincide con ${formatCurrencyClean(desired)}.`,
+              message: `El acumulado de ${tipo.toLowerCase()}s ya coincide con ${formatMXN(desired, 2)}.`,
             });
             return;
           }
           setSavingAdjust(true);
           setAdjustFeedback(null);
           try {
-            const adj: GastoYRefrendo = {
-              id: `gr-${Date.now()}`,
-              sucursal_id: branchObj.id,
-              sucursal_nombre: branchObj.nombre,
-              sucursal: branchObj.nombre,
-              cajera_nombre: branchObj.responsable_caja || 'Administración',
-              tipo,
-              categoria: 'Ajuste administrativo',
-              concepto: `Ajuste directo acumulado (${formatCurrencyClean(currentSum)} → ${formatCurrencyClean(desired)})`,
-              monto_real: delta,
-              presupuesto_limite:
-                tipo === 'Gasto'
-                  ? parseMoneyInput(adjustMetaForm.techo_gasto_mensual)
-                  : 0,
-              cantidad_refrendos: 0,
-              meta_refrendos:
-                tipo === 'Refrendo'
-                  ? parseMoneyInput(adjustMetaForm.meta_refrendos_mensual)
-                  : 0,
-              fecha: fechaHasta || todayStr,
-              responsable: 'Creador / Administrador',
-              evidencia_url: null,
-              notas: 'Ajuste aplicado desde Panel de control',
-            };
-            const res = await onCreateGastoORefrendo(adj);
-            if (!res.ok) {
-              setAdjustFeedback({
-                type: 'error',
-                message: res.error || 'No se pudo aplicar el ajuste acumulado.',
-              });
-              return;
-            }
             const techoSuc = roundMoney2(
               metas.find((m) => m.sucursal_id === branchObj.id)
                 ?.techo_gasto_mensual ?? branchObj.techo_gasto_mensual ?? 0
             );
+            const metaRefSuc = roundMoney2(
+              metas.find((m) => m.sucursal_id === branchObj.id)
+                ?.meta_refrendos_mensual ?? branchObj.meta_refrendos_mensual ?? 0
+            );
+            const existingAdj = branchMovements.find(
+              (r) =>
+                r.tipo === tipo &&
+                (r.categoria === 'Ajuste administrativo' ||
+                  r.concepto.toLowerCase().includes('ajuste') ||
+                  r.concepto.toLowerCase().includes('fijaci'))
+            );
+            if (existingAdj && onUpdateGastoORefrendo) {
+              const updatedAdj: GastoYRefrendo = {
+                ...existingAdj,
+                sucursal_id: branchObj.id,
+                sucursal_nombre: branchObj.nombre,
+                sucursal: branchObj.nombre,
+                monto_real: roundMoney2(
+                  (Number(existingAdj.monto_real) || 0) + delta
+                ),
+                concepto: `Ajuste directo acumulado (${formatMXN(desired, 2)})`,
+                presupuesto_limite: tipo === 'Gasto' ? techoSuc : 0,
+                meta_refrendos: tipo === 'Refrendo' ? metaRefSuc : 0,
+                fecha: defaultTargetFecha,
+              };
+              const updRes = await onUpdateGastoORefrendo(updatedAdj);
+              if (!updRes.ok) {
+                setAdjustFeedback({
+                  type: 'error',
+                  message:
+                    updRes.error || 'No se pudo actualizar el ajuste acumulado.',
+                });
+                return;
+              }
+            } else {
+              const adj: GastoYRefrendo = {
+                id: `gr-${Date.now()}`,
+                sucursal_id: branchObj.id,
+                sucursal_nombre: branchObj.nombre,
+                sucursal: branchObj.nombre,
+                cajera_nombre: branchObj.responsable_caja || 'Administración',
+                tipo,
+                categoria: 'Ajuste administrativo',
+                concepto: `Ajuste directo acumulado (${formatMXN(currentSum, 2)} → ${formatMXN(desired, 2)})`,
+                monto_real: delta,
+                presupuesto_limite: tipo === 'Gasto' ? techoSuc : 0,
+                cantidad_refrendos: 0,
+                meta_refrendos: tipo === 'Refrendo' ? metaRefSuc : 0,
+                fecha: defaultTargetFecha,
+                responsable: 'Creador / Administrador',
+                evidencia_url: null,
+                notas: 'Ajuste aplicado desde Panel de control',
+              };
+              const res = await onCreateGastoORefrendo(adj);
+              if (!res.ok) {
+                setAdjustFeedback({
+                  type: 'error',
+                  message:
+                    res.error || 'No se pudo aplicar el ajuste acumulado.',
+                });
+                return;
+              }
+            }
             let gastoNote = '';
             if (tipo === 'Gasto' && techoSuc > 0) {
               const pctAfter = roundMoney2((desired / techoSuc) * 100);
               if (desired > techoSuc) {
-                gastoNote = ` · ALERTA ROJA: supera el techo de ${formatCurrencyClean(techoSuc)} (${pctAfter.toFixed(1)}%).`;
+                gastoNote = ` · ALERTA ROJA: Excedido por: +${formatMXN(desired - techoSuc, 2)} (${pctAfter.toFixed(1)}% del techo).`;
               } else if (pctAfter >= 85) {
-                gastoNote = ` · ALERTA PREVENTIVA: alcanza el ${pctAfter.toFixed(1)}% del techo (${formatCurrencyClean(techoSuc)}).`;
+                gastoNote = ` · ALERTA PREVENTIVA (${pctAfter.toFixed(1)}%): Disponible: ${formatMXN(techoSuc - desired, 2)}.`;
+              } else {
+                gastoNote = ` · Disponible: ${formatMXN(techoSuc - desired, 2)} (${pctAfter.toFixed(1)}% del techo).`;
               }
             }
             setAdjustFeedback({
               type: 'success',
-              message: `Acumulado de ${tipo.toLowerCase()}s ajustado a ${formatCurrencyClean(desired)} en Supabase.${gastoNote}`,
+              message: `Acumulado de ${tipo.toLowerCase()}s ajustado a ${formatMXN(desired, 2)} en Supabase.${gastoNote}`,
             });
           } finally {
             setSavingAdjust(false);
@@ -2410,7 +2517,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 (r) =>
                   r.id !== payloadRec.id &&
                   r.tipo === 'Gasto' &&
-                  r.sucursal_id === branchObj.id &&
+                  matchesSucursalRecord(r, branchObj) &&
                   (r.fecha || '').startsWith(monthKey)
               );
               const newTotal = roundMoney2(
@@ -2421,9 +2528,11 @@ export const RankingView: React.FC<RankingViewProps> = ({
               );
               const pct = roundMoney2((newTotal / techoSuc) * 100);
               if (newTotal > techoSuc) {
-                ceilingMsg = ` · ALERTA ROJA: acumulado ${formatCurrencyClean(newTotal)} supera el techo de ${formatCurrencyClean(techoSuc)} (${pct.toFixed(1)}%).`;
+                ceilingMsg = ` · ALERTA ROJA: acumulado ${formatMXN(newTotal, 2)} · Excedido por: +${formatMXN(newTotal - techoSuc, 2)} (${pct.toFixed(1)}% del techo).`;
               } else if (pct >= 85) {
-                ceilingMsg = ` · ALERTA PREVENTIVA: acumulado ${formatCurrencyClean(newTotal)} al ${pct.toFixed(1)}% del techo (${formatCurrencyClean(techoSuc)}).`;
+                ceilingMsg = ` · ALERTA PREVENTIVA (${pct.toFixed(1)}%): Disponible: ${formatMXN(techoSuc - newTotal, 2)}.`;
+              } else {
+                ceilingMsg = ` · Disponible: ${formatMXN(techoSuc - newTotal, 2)} (${pct.toFixed(1)}% del techo).`;
               }
             }
             setAdjustRecordForm({
@@ -2708,11 +2817,31 @@ export const RankingView: React.FC<RankingViewProps> = ({
                           </span>
                           <span className="font-mono-num text-[#BE185D] font-bold">
                             Actual:{' '}
-                            {formatCurrencyClean(
-                              branchSummary?.gastoRealTotal ?? 0
-                            )}
+                            {formatMXN(branchSummary?.gastoRealTotal ?? 0, 2)}
                           </span>
                         </div>
+                        {(() => {
+                          const techoBranch = branchSummary?.gastoPresupuestoTotal ?? 0;
+                          const currGasto = branchSummary?.gastoRealTotal ?? 0;
+                          const diffBranch = roundMoney2(techoBranch - currGasto);
+                          if (techoBranch <= 0) return null;
+                          return (
+                            <p
+                              className={`text-[11px] font-mono-num font-semibold ${
+                                diffBranch < 0
+                                  ? 'text-[#BE123C]'
+                                  : (currGasto / techoBranch) * 100 >= 85
+                                    ? 'text-[#B45309]'
+                                    : 'text-[#15803D]'
+                              }`}
+                            >
+                              Techo: {formatMXN(techoBranch, 2)} ·{' '}
+                              {diffBranch < 0
+                                ? `Excedido por: +${formatMXN(Math.abs(diffBranch), 2)}`
+                                : `Disponible: ${formatMXN(diffBranch, 2)}`}
+                            </p>
+                          );
+                        })()}
                         <div className="flex items-center gap-2">
                           <input
                             type="text"

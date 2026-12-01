@@ -101,13 +101,22 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
   const [selectedRefrendoMonth, setSelectedRefrendoMonth] = useState<string>(
     () => getTodayLocalYYYYMMDD().slice(0, 7)
   );
+  const [selectedGastoMonth, setSelectedGastoMonth] = useState<string>(() =>
+    getTodayLocalYYYYMMDD().slice(0, 7)
+  );
   const [quickRefrendoInputs, setQuickRefrendoInputs] = useState<
     Record<string, string>
   >({});
   const [quickSavingBranchId, setQuickSavingBranchId] = useState<string | null>(
     null
   );
-  const [refrendoModalMode, setRefrendoModalMode] = useState<'sumar' | 'fijar'>(
+  const [quickGastoInputs, setQuickGastoInputs] = useState<
+    Record<string, string>
+  >({});
+  const [quickSavingGastoBranchId, setQuickSavingGastoBranchId] = useState<
+    string | null
+  >(null);
+  const [amountModalMode, setAmountModalMode] = useState<'sumar' | 'fijar'>(
     'sumar'
   );
 
@@ -149,6 +158,12 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
     notas: '',
   });
 
+  const getBranchTechoGasto = (sucId: string): number => {
+    const m = metas?.find((mt) => mt.sucursal_id === sucId);
+    const s = sucursales.find((suc) => suc.id === sucId);
+    return roundMoney2(m?.techo_gasto_mensual ?? s?.techo_gasto_mensual ?? 0);
+  };
+
   const openCreateModal = () => {
     setEditingRegistro(null);
     setSaveError(null);
@@ -156,23 +171,25 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
       fixedTab === 'refrendos' || activeTab === 'refrendos'
         ? 'Refrendo'
         : 'Gasto';
-    setRefrendoModalMode('sumar');
+    const targetSucId =
+      selectedSucursalId === 'todas'
+        ? sucursales[0]?.id || 'suc-centro'
+        : selectedSucursalId;
+    const branchTecho = getBranchTechoGasto(targetSucId);
+    const activeMonth =
+      preferredTipo === 'Refrendo' ? selectedRefrendoMonth : selectedGastoMonth;
+    setAmountModalMode('sumar');
     setForm((prev) => ({
       ...prev,
-      sucursal_id:
-        selectedSucursalId === 'todas'
-          ? sucursales[0]?.id || 'suc-centro'
-          : selectedSucursalId,
+      sucursal_id: targetSucId,
       tipo: preferredTipo,
       concepto: '',
       monto_real: '',
-      presupuesto_limite: prev.presupuesto_limite || '0',
+      presupuesto_limite: String(branchTecho),
       cantidad_refrendos: '0',
       fecha:
-        preferredTipo === 'Refrendo' &&
-        selectedRefrendoMonth &&
-        selectedRefrendoMonth !== todayStr.slice(0, 7)
-          ? `${selectedRefrendoMonth}-01`
+        activeMonth && activeMonth !== todayStr.slice(0, 7)
+          ? `${activeMonth}-01`
           : getTodayLocalYYYYMMDD(),
       notas: '',
     }));
@@ -207,19 +224,53 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
     onCloseCreateModalExternal?.();
   };
 
-  const visibleSummaries = useMemo(() => {
-    if (selectedSucursalId === 'todas') return summaries;
-    return summaries.filter((s) => s.sucursal.id === selectedSucursalId);
-  }, [summaries, selectedSucursalId]);
+  const gastoSummaries = useMemo(() => {
+    const monthPrefix = selectedGastoMonth || todayStr.slice(0, 7);
+    const computed =
+      sucursales.length > 0
+        ? computeBranchSummaries(
+            sucursales,
+            [],
+            [],
+            registros,
+            [],
+            'lunes',
+            metas || [],
+            [],
+            { monthPrefix }
+          )
+        : summaries;
+    const filtered =
+      selectedSucursalId === 'todas'
+        ? computed
+        : computed.filter((s) => s.sucursal.id === selectedSucursalId);
+    return filtered.slice().sort((a, b) => {
+      if (a.excedioPresupuesto !== b.excedioPresupuesto) {
+        return a.excedioPresupuesto ? 1 : -1;
+      }
+      if (Math.abs(a.pctUsoPresupuesto - b.pctUsoPresupuesto) > 0.0001) {
+        return a.pctUsoPresupuesto - b.pctUsoPresupuesto;
+      }
+      return a.gastoRealTotal - b.gastoRealTotal;
+    });
+  }, [
+    selectedGastoMonth,
+    todayStr,
+    sucursales,
+    registros,
+    metas,
+    summaries,
+    selectedSucursalId,
+  ]);
 
   const excedidas = useMemo(
-    () => visibleSummaries.filter((s) => s.excedioPresupuesto),
-    [visibleSummaries]
+    () => gastoSummaries.filter((s) => s.excedioPresupuesto),
+    [gastoSummaries]
   );
 
   const enAlertaPreventiva = useMemo(
-    () => visibleSummaries.filter((s) => s.alertaPreventivaPresupuesto),
-    [visibleSummaries]
+    () => gastoSummaries.filter((s) => s.alertaPreventivaPresupuesto),
+    [gastoSummaries]
   );
 
   const scopedRegistros = useMemo(() => {
@@ -269,6 +320,7 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
 
   const periodRollup = useMemo(() => {
     const monthPrefix = todayStr.slice(0, 7);
+    const gastoMonthPrefix = selectedGastoMonth || monthPrefix;
     const refMonthPrefix = selectedRefrendoMonth || monthPrefix;
     const gastosHoy = roundMoney2(
       scopedRegistros
@@ -277,7 +329,9 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
     );
     const gastosMes = roundMoney2(
       scopedRegistros
-        .filter((r) => r.tipo === 'Gasto' && r.fecha?.startsWith(monthPrefix))
+        .filter(
+          (r) => r.tipo === 'Gasto' && r.fecha?.startsWith(gastoMonthPrefix)
+        )
         .reduce((acc, r) => acc + (Number(r.monto_real) || 0), 0)
     );
     const refrendosHoy = roundMoney2(
@@ -297,18 +351,23 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
       gastosMes,
       refrendosHoy,
       refrendosMes,
-      monthPrefix,
+      monthPrefix: gastoMonthPrefix,
       refMonthPrefix,
     };
-  }, [scopedRegistros, todayStr, selectedRefrendoMonth]);
+  }, [
+    scopedRegistros,
+    todayStr,
+    selectedGastoMonth,
+    selectedRefrendoMonth,
+  ]);
 
   const maxChartCeiling = useMemo(() => {
-    const vals = visibleSummaries.flatMap((s) => [
+    const vals = gastoSummaries.flatMap((s) => [
       s.gastoRealTotal,
       s.gastoPresupuestoTotal,
     ]);
     return Math.max(1000, ...vals) * 1.15;
-  }, [visibleSummaries]);
+  }, [gastoSummaries]);
 
   const saveDirectRefrendoAmount = async (opts: {
     suc: Sucursal;
@@ -452,6 +511,223 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
       ok: true,
       message: `${opts.suc.nombre}: se sumó ${formatMXN(cleaned, 2)} (nuevo acumulado: ${formatMXN(nextTotal, 2)}).`,
     };
+  };
+
+  const applyGastoTrafficAlert = (
+    sucNombre: string,
+    acumulado: number,
+    techo: number
+  ) => {
+    if (techo <= 0) {
+      setBudgetAlert(null);
+      return;
+    }
+    const pct = roundMoney2((acumulado / techo) * 100);
+    if (acumulado > techo) {
+      setBudgetAlert({
+        level: 'danger',
+        sucursalNombre: sucNombre,
+        acumulado,
+        techo,
+        pct,
+        exceso: roundMoney2(acumulado - techo),
+      });
+    } else if (pct >= 85) {
+      setBudgetAlert({
+        level: 'warning',
+        sucursalNombre: sucNombre,
+        acumulado,
+        techo,
+        pct,
+        exceso: 0,
+      });
+    } else {
+      setBudgetAlert(null);
+    }
+  };
+
+  const saveDirectGastoAmount = async (opts: {
+    suc: Sucursal;
+    rawAmountInput: string;
+    mode: 'sumar' | 'fijar';
+    fechaStr: string;
+    conceptoOpt?: string;
+    notasOpt?: string;
+    evidenciaUrl?: string | null;
+  }): Promise<{ ok: boolean; message?: string; error?: string }> => {
+    const cleaned = parseMoneyInput(opts.rawAmountInput);
+    if (!opts.rawAmountInput.trim()) {
+      return { ok: false, error: 'Ingresa un monto en pesos ($).' };
+    }
+    const monthPrefix = (opts.fechaStr || todayStr).slice(0, 7);
+    const branchMonthRecords = registros.filter(
+      (r) =>
+        r.tipo === 'Gasto' &&
+        (r.fecha || '').startsWith(monthPrefix) &&
+        matchesSucursalRecord(r, opts.suc)
+    );
+    const currentAccum = roundMoney2(
+      branchMonthRecords.reduce((acc, r) => acc + (Number(r.monto_real) || 0), 0)
+    );
+    const branchTecho = getBranchTechoGasto(opts.suc.id);
+
+    if (opts.mode === 'fijar') {
+      const desired = roundMoney2(cleaned);
+      const delta = roundMoney2(desired - currentAccum);
+      if (Math.abs(delta) < 0.01) {
+        applyGastoTrafficAlert(opts.suc.nombre, desired, branchTecho);
+        return {
+          ok: true,
+          message: `${opts.suc.nombre}: el gasto acumulado de ${monthPrefix} ya es ${formatMXN(desired, 2)}.`,
+        };
+      }
+      const existingAdj = branchMonthRecords.find(
+        (r) =>
+          r.categoria === 'Ajuste administrativo' ||
+          r.concepto.toLowerCase().includes('ajuste') ||
+          r.concepto.toLowerCase().includes('fijaci')
+      );
+      if (existingAdj && onUpdateRegistro) {
+        const updatedAdj: GastoYRefrendo = {
+          ...existingAdj,
+          sucursal_id: opts.suc.id,
+          sucursal_nombre: opts.suc.nombre,
+          sucursal: opts.suc.nombre,
+          monto_real: roundMoney2((Number(existingAdj.monto_real) || 0) + delta),
+          concepto:
+            opts.conceptoOpt?.trim() ||
+            `Gasto acumulado ajustado (${formatMXN(desired, 2)})`,
+          presupuesto_limite: branchTecho,
+          fecha: opts.fechaStr,
+          notas: opts.notasOpt?.trim() ?? existingAdj.notas,
+        };
+        const updRes = await onUpdateRegistro(updatedAdj);
+        if (updRes && updRes.ok === false) {
+          return {
+            ok: false,
+            error:
+              updRes.error ||
+              'No se pudo actualizar el acumulado de gastos en Supabase.',
+          };
+        }
+      } else {
+        const nuevoAdj: GastoYRefrendo = {
+          id: `gr-${Date.now()}`,
+          sucursal_id: opts.suc.id,
+          sucursal_nombre: opts.suc.nombre,
+          sucursal: opts.suc.nombre,
+          cajera_id: currentUserId || '',
+          cajera_nombre: currentUserName || opts.suc.responsable_caja || '',
+          tipo: 'Gasto',
+          categoria: 'Ajuste administrativo',
+          concepto:
+            opts.conceptoOpt?.trim() ||
+            `Fijación de gasto acumulado (${formatMXN(desired, 2)})`,
+          monto_real: delta,
+          presupuesto_limite: branchTecho,
+          cantidad_refrendos: 0,
+          meta_refrendos: 0,
+          fecha: opts.fechaStr,
+          responsable: currentUserName || 'Creador / Administrador',
+          evidencia_url: opts.evidenciaUrl ?? null,
+          notas: opts.notasOpt?.trim() || 'Fijado desde Control de Gastos',
+        };
+        const createRes = await onCreateRegistro(nuevoAdj);
+        if (createRes && createRes.ok === false) {
+          return {
+            ok: false,
+            error:
+              createRes.error ||
+              'No se pudo guardar el acumulado de gastos en Supabase.',
+          };
+        }
+      }
+      applyGastoTrafficAlert(opts.suc.nombre, desired, branchTecho);
+      const diffMsg =
+        branchTecho > 0
+          ? desired > branchTecho
+            ? ` · Excedido por: +${formatMXN(desired - branchTecho, 2)}`
+            : ` · Disponible: ${formatMXN(branchTecho - desired, 2)}`
+          : '';
+      return {
+        ok: true,
+        message: `${opts.suc.nombre}: gasto acumulado de ${monthPrefix} fijado en ${formatMXN(desired, 2)} en Supabase${diffMsg}.`,
+      };
+    }
+
+    // mode === 'sumar'
+    if (cleaned === 0) {
+      return { ok: false, error: 'Ingresa un monto diferente de $0.00.' };
+    }
+    const nuevo: GastoYRefrendo = {
+      id: `gr-${Date.now()}`,
+      sucursal_id: opts.suc.id,
+      sucursal_nombre: opts.suc.nombre,
+      sucursal: opts.suc.nombre,
+      cajera_id: currentUserId || '',
+      cajera_nombre: currentUserName || opts.suc.responsable_caja || '',
+      tipo: 'Gasto',
+      categoria: 'Operación de Sucursal',
+      concepto: opts.conceptoOpt?.trim() || 'Registro de gasto ($)',
+      monto_real: cleaned,
+      presupuesto_limite: branchTecho,
+      cantidad_refrendos: 0,
+      meta_refrendos: 0,
+      fecha: opts.fechaStr,
+      responsable:
+        currentUserName || opts.suc.responsable_caja || 'Administración',
+      evidencia_url: opts.evidenciaUrl ?? null,
+      notas: opts.notasOpt?.trim() || '',
+    };
+    const saveRes = await onCreateRegistro(nuevo);
+    if (saveRes && saveRes.ok === false) {
+      return {
+        ok: false,
+        error: saveRes.error || 'No se pudo guardar el gasto en Supabase.',
+      };
+    }
+    const nextTotal = roundMoney2(currentAccum + cleaned);
+    applyGastoTrafficAlert(opts.suc.nombre, nextTotal, branchTecho);
+    const diffMsg =
+      branchTecho > 0
+        ? nextTotal > branchTecho
+          ? ` · Excedido por: +${formatMXN(nextTotal - branchTecho, 2)}`
+          : ` · Disponible: ${formatMXN(branchTecho - nextTotal, 2)}`
+        : '';
+    return {
+      ok: true,
+      message: `${opts.suc.nombre}: se sumó ${formatMXN(cleaned, 2)} (nuevo acumulado: ${formatMXN(nextTotal, 2)}${diffMsg}).`,
+    };
+  };
+
+  const handleQuickGastoAction = async (
+    suc: Sucursal,
+    mode: 'sumar' | 'fijar'
+  ) => {
+    const rawVal = quickGastoInputs[suc.id] || '';
+    setQuickSavingGastoBranchId(suc.id);
+    setSaveError(null);
+    setSaveSuccess(null);
+    try {
+      const targetFecha =
+        selectedGastoMonth === todayStr.slice(0, 7)
+          ? todayStr
+          : `${selectedGastoMonth}-01`;
+      const res = await saveDirectGastoAmount({
+        suc,
+        rawAmountInput: rawVal,
+        mode,
+        fechaStr: targetFecha,
+      });
+      if (!res.ok) {
+        setSaveError(res.error || 'Error al guardar gasto.');
+        return;
+      }
+      setQuickGastoInputs((prev) => ({ ...prev, [suc.id]: '' }));
+      setSaveSuccess(res.message || 'Gasto guardado en Supabase.');
+    } finally {
+      setQuickSavingGastoBranchId(null);
+    }
   };
 
   const handleQuickRefrendoAction = async (
@@ -619,10 +895,46 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
       }
 
       if (
+        form.tipo === 'Gasto' &&
+        isCreador &&
+        suc &&
+        amountModalMode === 'fijar'
+      ) {
+        const fixGastoRes = await saveDirectGastoAmount({
+          suc,
+          rawAmountInput: form.monto_real,
+          mode: 'fijar',
+          fechaStr: safeFecha,
+          conceptoOpt: form.concepto.trim(),
+          notasOpt: form.notas.trim(),
+          evidenciaUrl,
+        });
+        if (!fixGastoRes.ok) {
+          setSaveError(
+            fixGastoRes.error ||
+              'No se pudo fijar el acumulado de gastos en Supabase.'
+          );
+          return;
+        }
+        setSaveSuccess(
+          fixGastoRes.message || 'Acumulado de gastos guardado en Supabase.'
+        );
+        setForm({
+          ...form,
+          concepto: '',
+          monto_real: '',
+          notas: '',
+        });
+        setReceiptFile(null);
+        closeModal();
+        return;
+      }
+
+      if (
         form.tipo === 'Refrendo' &&
         isCreador &&
         suc &&
-        refrendoModalMode === 'fijar'
+        amountModalMode === 'fijar'
       ) {
         const fixRes = await saveDirectRefrendoAmount({
           suc,
@@ -882,16 +1194,16 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                         {s.sucursal.nombre}
                       </p>
                       <p className="text-xs text-[#6E5F87] font-mono-num">
-                        Real: {formatCurrencyClean(s.gastoRealTotal)} vs Límite:{' '}
-                        {formatCurrencyClean(s.gastoPresupuestoTotal)}
+                        Acumulado: {formatMXN(s.gastoRealTotal, 2)} vs Techo:{' '}
+                        {formatMXN(s.gastoPresupuestoTotal, 2)}
                       </p>
                     </div>
                     <div className="text-right font-mono-num">
                       <p className="text-sm font-bold text-[#BE123C]">
-                        +{formatCurrencyClean(s.excesoDinero)}
+                        Excedido por: +{formatMXN(s.excesoDinero, 2)}
                       </p>
                       <p className="text-xs font-semibold text-[#E11D48]">
-                        +{formatPercent(s.excesoPorcentaje)} excedido
+                        {formatPercent(s.pctUsoPresupuesto, 1)} del techo
                       </p>
                     </div>
                   </div>
@@ -926,18 +1238,19 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                         {s.sucursal.nombre}
                       </p>
                       <p className="text-xs text-[#6E5F87] font-mono-num">
-                        Real: {formatCurrencyClean(s.gastoRealTotal)} vs Techo:{' '}
-                        {formatCurrencyClean(s.gastoPresupuestoTotal)}
+                        Acumulado: {formatMXN(s.gastoRealTotal, 2)} vs Techo:{' '}
+                        {formatMXN(s.gastoPresupuestoTotal, 2)}
                       </p>
                     </div>
                     <div className="text-right font-mono-num">
                       <p className="text-sm font-bold text-[#B45309]">
-                        {formatPercent(s.pctUsoPresupuesto)} usado
+                        {formatPercent(s.pctUsoPresupuesto, 1)} del techo
                       </p>
                       <p className="text-xs font-semibold text-[#92400E]">
-                        Margen:{' '}
-                        {formatCurrencyClean(
-                          Math.max(0, s.gastoPresupuestoTotal - s.gastoRealTotal)
+                        Disponible:{' '}
+                        {formatMXN(
+                          Math.max(0, s.gastoPresupuestoTotal - s.gastoRealTotal),
+                          2
                         )}
                       </p>
                     </div>
@@ -957,6 +1270,199 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
             </section>
           )}
 
+          {/* Per-Branch Direct Gasto Capture & Traffic-Light Cards */}
+          <section className="bg-white rounded-2xl border border-[#EAE3F5] p-5 md:p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-base font-bold text-[#1F172B]">
+                  Control de Gastos por Sucursal (Techo Máximo)
+                </h2>
+                <p className="text-xs text-[#7A6B93] mt-0.5">
+                  Hoy ({todayStr}):{' '}
+                  <span className="font-mono-num font-bold text-[#1F172B]">
+                    {formatMXN(periodRollup.gastosHoy, 2)}
+                  </span>{' '}
+                  · Acumulado del mes ({periodRollup.monthPrefix}):{' '}
+                  <span className="font-mono-num font-bold text-[#5B21B6]">
+                    {formatMXN(periodRollup.gastosMes, 2)}
+                  </span>
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#55476E] self-start sm:self-auto">
+                <span>Mes:</span>
+                <input
+                  type="month"
+                  aria-label="Mes de gastos"
+                  value={selectedGastoMonth}
+                  onChange={(e) =>
+                    setSelectedGastoMonth(
+                      e.target.value || todayStr.slice(0, 7)
+                    )
+                  }
+                  className="px-2.5 py-1.5 rounded-xl border border-[#E6DDF5] bg-[#FAF8FC] text-xs font-mono-num font-semibold text-[#5B21B6] focus:outline-none focus:border-[#7C3AED]"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {gastoSummaries.map((s) => {
+                const margen = roundMoney2(
+                  s.gastoPresupuestoTotal - s.gastoRealTotal
+                );
+                const quickInput = quickGastoInputs[s.sucursal.id] ?? '';
+                const parsedQuick = parseMoneyInput(quickInput);
+                const isQuickBusy = quickSavingGastoBranchId === s.sucursal.id;
+
+                return (
+                  <div
+                    key={s.sucursal.id}
+                    className={`rounded-xl border p-4 space-y-3 ${
+                      s.excedioPresupuesto
+                        ? 'border-[#FECDD3] bg-[#FFF1F2]/40'
+                        : s.alertaPreventivaPresupuesto
+                          ? 'border-[#FDE68A] bg-[#FFFBEB]/50'
+                          : 'border-[#EAE3F5] bg-[#FCFAFE]'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-bold text-[#1F172B] truncate">
+                          {s.sucursal.nombre}
+                        </h3>
+                        <p className="text-xs text-[#7A6B93] truncate">
+                          Responsable: {s.sucursal.responsable_caja}
+                        </p>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-xs font-bold font-mono-num shrink-0 ${
+                          s.excedioPresupuesto
+                            ? 'bg-[#FFF1F2] text-[#BE123C]'
+                            : s.alertaPreventivaPresupuesto
+                              ? 'bg-[#FFFBEB] text-[#B45309]'
+                              : 'bg-[#ECFDF5] text-[#15803D]'
+                        }`}
+                      >
+                        {formatPercent(s.pctUsoPresupuesto, 1)} del techo
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 pt-0.5">
+                      <div>
+                        <p className="text-[11px] font-medium text-[#7A6B93]">
+                          Gasto acumulado ({periodRollup.monthPrefix})
+                        </p>
+                        <p className="text-base sm:text-lg font-bold font-mono-num text-[#1F172B]">
+                          {formatMXN(s.gastoRealTotal, 2)}
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <p className="text-[11px] font-medium text-[#7A6B93]">
+                          Techo máximo ($)
+                        </p>
+                        <p className="text-sm sm:text-base font-semibold font-mono-num text-[#55476E]">
+                          {formatMXN(s.gastoPresupuestoTotal, 2)}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="h-2.5 w-full rounded-full bg-[#EFE9F8] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          s.excedioPresupuesto
+                            ? 'bg-[#E11D48]'
+                            : s.alertaPreventivaPresupuesto
+                              ? 'bg-[#D97706]'
+                              : 'bg-[#16A34A]'
+                        }`}
+                        style={{
+                          width: `${
+                            s.pctUsoPresupuesto <= 0
+                              ? 0
+                              : Math.min(100, Math.max(3, s.pctUsoPresupuesto))
+                          }%`,
+                        }}
+                      />
+                    </div>
+
+                    <div
+                      className={`rounded-lg px-3 py-2 text-xs font-bold font-mono-num flex items-center justify-between border ${
+                        s.gastoPresupuestoTotal <= 0 && s.gastoRealTotal === 0
+                          ? 'bg-[#FAF8FC] border-[#EAE3F5] text-[#6E5F87]'
+                          : s.excedioPresupuesto
+                            ? 'bg-[#FFF1F2] border-[#FECDD3] text-[#BE123C]'
+                            : s.alertaPreventivaPresupuesto
+                              ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
+                              : 'bg-[#ECFDF5] border-[#BBF7D0] text-[#15803D]'
+                      }`}
+                    >
+                      <span>
+                        {s.excedioPresupuesto
+                          ? `Excedido por: +${formatMXN(s.excesoDinero, 2)}`
+                          : `Disponible: ${formatMXN(margen, 2)}`}
+                      </span>
+                      <span className="text-[11px] font-semibold">
+                        {s.excedioPresupuesto
+                          ? 'Techo excedido'
+                          : s.alertaPreventivaPresupuesto
+                            ? 'Alerta preventiva ≥85%'
+                            : 'Dentro del techo'}
+                      </span>
+                    </div>
+
+                    {isCreador && (
+                      <div className="pt-1 border-t border-[#EFE9F8] space-y-1.5">
+                        <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            aria-label={`Monto de gastos para ${s.sucursal.nombre}`}
+                            value={quickInput}
+                            onChange={(e) =>
+                              setQuickGastoInputs((prev) => ({
+                                ...prev,
+                                [s.sucursal.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="Ej. $294,878.63"
+                            className="flex-1 min-w-[140px] px-2.5 py-1.5 rounded-lg border border-[#E6DDF5] bg-white text-xs font-mono-num text-[#1F172B] focus:outline-none focus:border-[#7C3AED]"
+                          />
+                          <button
+                            type="button"
+                            disabled={isQuickBusy || !quickInput.trim()}
+                            onClick={() =>
+                              void handleQuickGastoAction(s.sucursal, 'sumar')
+                            }
+                            className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[#F3ECFC] hover:bg-[#E7DAFA] text-[#5B21B6] disabled:opacity-45 whitespace-nowrap"
+                          >
+                            + Sumar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isQuickBusy || !quickInput.trim()}
+                            onClick={() =>
+                              void handleQuickGastoAction(s.sucursal, 'fijar')
+                            }
+                            className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[#7C3AED] hover:bg-[#6D28D9] text-white disabled:opacity-45 whitespace-nowrap"
+                          >
+                            {isQuickBusy ? 'Guardando...' : 'Fijar total'}
+                          </button>
+                        </div>
+                        {quickInput.trim() && (
+                          <p className="text-[10px] font-mono-num text-[#6E5F87]">
+                            Monto limpio:{' '}
+                            <strong className="text-[#5B21B6]">
+                              {formatMXN(parsedQuick, 2)}
+                            </strong>
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
           {/* Visual Chart: Techo Máximo vs Gasto Real */}
           <section className="bg-white rounded-2xl border border-[#EAE3F5] p-5 md:p-6 space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -967,18 +1473,18 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                 <p className="text-xs text-[#7A6B93]">
                   Hoy ({todayStr}):{' '}
                   <span className="font-mono-num font-bold text-[#1F172B]">
-                    {formatCurrencyClean(periodRollup.gastosHoy)}
+                    {formatMXN(periodRollup.gastosHoy, 2)}
                   </span>{' '}
                   · Acumulado del mes ({periodRollup.monthPrefix}):{' '}
                   <span className="font-mono-num font-bold text-[#5B21B6]">
-                    {formatCurrencyClean(periodRollup.gastosMes)}
+                    {formatMXN(periodRollup.gastosMes, 2)}
                   </span>
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-4 text-xs text-[#55476E]">
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-xs bg-[#8B5CF6]" />
-                  Dentro del límite
+                  <span className="h-2.5 w-2.5 rounded-xs bg-[#16A34A]" />
+                  Dentro del techo
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <span className="h-2.5 w-2.5 rounded-xs bg-[#D97706]" />
@@ -996,10 +1502,13 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
             </div>
 
             <div className="space-y-4">
-              {visibleSummaries.map((s) => {
+              {gastoSummaries.map((s) => {
                 const limitPct =
                   (s.gastoPresupuestoTotal / maxChartCeiling) * 100;
                 const realPct = (s.gastoRealTotal / maxChartCeiling) * 100;
+                const margen = roundMoney2(
+                  s.gastoPresupuestoTotal - s.gastoRealTotal
+                );
 
                 return (
                   <div key={s.sucursal.id} className="space-y-1.5">
@@ -1009,7 +1518,7 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                       </span>
                       <div className="font-mono-num flex items-center gap-3">
                         <span className="text-[#6E5F87]">
-                          Techo: {formatCurrencyClean(s.gastoPresupuestoTotal)}
+                          Techo: {formatMXN(s.gastoPresupuestoTotal, 2)}
                         </span>
                         <span
                           className={`font-bold ${
@@ -1020,10 +1529,10 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                                 : 'text-[#15803D]'
                           }`}
                         >
-                          Real: {formatCurrencyClean(s.gastoRealTotal)}
+                          Real: {formatMXN(s.gastoRealTotal, 2)}
                           {s.excedioPresupuesto
-                            ? ` (+${formatCurrencyClean(s.excesoDinero)} / +${formatPercent(s.excesoPorcentaje)})`
-                            : ` (${formatPercent(s.pctUsoPresupuesto)} · Margen ${formatCurrencyClean(s.gastoPresupuestoTotal - s.gastoRealTotal)})`}
+                            ? ` (Excedido por: +${formatMXN(s.excesoDinero, 2)} / ${formatPercent(s.pctUsoPresupuesto, 1)})`
+                            : ` (${formatPercent(s.pctUsoPresupuesto, 1)} · Disponible: ${formatMXN(margen, 2)})`}
                         </span>
                       </div>
                     </div>
@@ -1036,15 +1545,15 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                             ? 'bg-gradient-to-r from-[#FB7185] to-[#E11D48]'
                             : s.alertaPreventivaPresupuesto
                               ? 'bg-gradient-to-r from-[#FBBF24] to-[#D97706]'
-                              : 'bg-gradient-to-r from-[#A78BFA] to-[#7C3AED]'
+                              : 'bg-gradient-to-r from-[#34D399] to-[#16A34A]'
                         }`}
                         style={{
-                          width: `${Math.min(100, Math.max(2, realPct))}%`,
+                          width: `${s.gastoRealTotal <= 0 ? 0 : Math.min(100, Math.max(2, realPct))}%`,
                         }}
                       />
                       {/* Budget Ceiling Marker */}
                       <div
-                        title={`Techo máximo: ${formatCurrencyClean(s.gastoPresupuestoTotal)}`}
+                        title={`Techo máximo: ${formatMXN(s.gastoPresupuestoTotal, 2)}`}
                         className="absolute top-0 bottom-0 w-0.5 bg-[#1F172B] z-10"
                         style={{
                           left: `${Math.min(99, Math.max(1, limitPct))}%`,
@@ -1069,16 +1578,18 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                 <thead>
                   <tr className="border-b border-[#F1ECF9] bg-[#FAF8FC] text-[12px] font-semibold text-[#6E5F87]">
                     <th className="py-3 px-4">Sucursal</th>
-                    <th className="py-3 px-4 text-right">Presupuesto Límite</th>
-                    <th className="py-3 px-4 text-right">Monto Real</th>
-                    <th className="py-3 px-4 text-right">Excedido / Margen ($)</th>
-                    <th className="py-3 px-4 text-right">% Excedido / Uso</th>
+                    <th className="py-3 px-4 text-right">Techo Máximo</th>
+                    <th className="py-3 px-4 text-right">Gasto Acumulado</th>
+                    <th className="py-3 px-4 text-right">Disponible / Excedido ($)</th>
+                    <th className="py-3 px-4 text-right">% del Techo</th>
                     <th className="py-3 px-4 text-right">Estado</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F3EEF9] text-sm">
-                  {visibleSummaries.map((s) => {
-                    const margen = s.gastoPresupuestoTotal - s.gastoRealTotal;
+                  {gastoSummaries.map((s) => {
+                    const margen = roundMoney2(
+                      s.gastoPresupuestoTotal - s.gastoRealTotal
+                    );
                     return (
                       <tr key={s.sucursal.id} className="hover:bg-[#FCFAFE]">
                         <td className="py-3.5 px-4 font-semibold text-[#1F172B]">
@@ -1100,8 +1611,8 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                           }`}
                         >
                           {s.excedioPresupuesto
-                            ? `+${formatMXN(s.excesoDinero, 2)} excedido`
-                            : `${formatMXN(margen, 2)} disponible`}
+                            ? `Excedido por: +${formatMXN(s.excesoDinero, 2)}`
+                            : `Disponible: ${formatMXN(margen, 2)}`}
                         </td>
                         <td
                           className={`py-3.5 px-4 text-right font-mono-num font-semibold ${
@@ -1109,12 +1620,10 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                               ? 'text-[#BE123C]'
                               : s.alertaPreventivaPresupuesto
                                 ? 'text-[#B45309]'
-                                : 'text-[#5B21B6]'
+                                : 'text-[#15803D]'
                           }`}
                         >
-                          {s.excedioPresupuesto
-                            ? `+${formatPercent(s.excesoPorcentaje)}`
-                            : `${formatPercent(s.pctUsoPresupuesto)} usado`}
+                          {formatPercent(s.pctUsoPresupuesto, 1)}
                         </td>
                         <td className="py-3.5 px-4 text-right">
                           {s.excedioPresupuesto ? (
@@ -1130,7 +1639,7 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                           ) : (
                             <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D]">
                               <CheckCircle2 className="h-3.5 w-3.5" />
-                              Dentro del límite
+                              Dentro del techo
                             </span>
                           )}
                         </td>
@@ -1724,9 +2233,14 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                         ? selectedSucursalId
                         : form.sucursal_id
                     }
-                    onChange={(e) =>
-                      setForm({ ...form, sucursal_id: e.target.value })
-                    }
+                    onChange={(e) => {
+                      const nextSucId = e.target.value;
+                      setForm({
+                        ...form,
+                        sucursal_id: nextSucId,
+                        presupuesto_limite: String(getBranchTechoGasto(nextSucId)),
+                      });
+                    }}
                     className="w-full px-3 py-2 rounded-xl border border-[#E6DDF5] text-sm disabled:opacity-60"
                   >
                     {sucursales
@@ -1757,7 +2271,7 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                 )}
               </div>
 
-              {isCreador && form.tipo === 'Refrendo' && !editingRegistro && (
+              {isCreador && !editingRegistro && (
                 <div className="rounded-xl border border-[#EAE3F5] bg-[#FAF8FC] p-3 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-semibold text-[#5B21B6]">
@@ -1766,9 +2280,9 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                     <div className="flex items-center gap-1 p-0.5 bg-white border border-[#E6DDF5] rounded-lg">
                       <button
                         type="button"
-                        onClick={() => setRefrendoModalMode('sumar')}
+                        onClick={() => setAmountModalMode('sumar')}
                         className={`px-2.5 py-1 rounded-md text-[11px] font-semibold ${
-                          refrendoModalMode === 'sumar'
+                          amountModalMode === 'sumar'
                             ? 'bg-[#7C3AED] text-white'
                             : 'text-[#6E5F87]'
                         }`}
@@ -1777,9 +2291,9 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setRefrendoModalMode('fijar')}
+                        onClick={() => setAmountModalMode('fijar')}
                         className={`px-2.5 py-1 rounded-md text-[11px] font-semibold ${
-                          refrendoModalMode === 'fijar'
+                          amountModalMode === 'fijar'
                             ? 'bg-[#7C3AED] text-white'
                             : 'text-[#6E5F87]'
                         }`}
@@ -1797,7 +2311,7 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                       registros
                         .filter(
                           (r) =>
-                            r.tipo === 'Refrendo' &&
+                            r.tipo === form.tipo &&
                             (r.fecha || '').startsWith(mKey) &&
                             (targetSuc
                               ? matchesSucursalRecord(r, targetSuc)
@@ -1805,19 +2319,39 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                         )
                         .reduce((acc, r) => acc + (Number(r.monto_real) || 0), 0)
                     );
-                    const metaVal = roundMoney2(
-                      metas?.find((m) => m.sucursal_id === form.sucursal_id)
-                        ?.meta_refrendos_mensual ??
-                        targetSuc?.meta_refrendos_mensual ??
-                        0
-                    );
+                    const targetOrLimit =
+                      form.tipo === 'Gasto'
+                        ? getBranchTechoGasto(form.sucursal_id)
+                        : roundMoney2(
+                            metas?.find((m) => m.sucursal_id === form.sucursal_id)
+                              ?.meta_refrendos_mensual ??
+                              targetSuc?.meta_refrendos_mensual ??
+                              0
+                          );
+                    const diffVal = roundMoney2(targetOrLimit - accum);
                     return (
-                      <div className="flex items-center justify-between text-[11px] font-mono-num text-[#55476E]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono-num text-[#55476E]">
                         <span>
                           Acumulado actual: <strong>{formatMXN(accum, 2)}</strong>
                         </span>
                         <span>
-                          Meta del mes: <strong>{formatMXN(metaVal, 2)}</strong>
+                          {form.tipo === 'Gasto' ? 'Techo máximo:' : 'Meta del mes:'}{' '}
+                          <strong>{formatMXN(targetOrLimit, 2)}</strong>
+                          {form.tipo === 'Gasto' && targetOrLimit > 0 && (
+                            <span
+                              className={`ml-1.5 font-semibold ${
+                                diffVal < 0
+                                  ? 'text-[#BE123C]'
+                                  : 'text-[#15803D]'
+                              }`}
+                            >
+                              (
+                              {diffVal < 0
+                                ? `Excedido +${formatMXN(Math.abs(diffVal), 2)}`
+                                : `Disponible ${formatMXN(diffVal, 2)}`}
+                              )
+                            </span>
+                          )}
                         </span>
                       </div>
                     );
@@ -1837,7 +2371,7 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                   }
                   placeholder={
                     form.tipo === 'Gasto'
-                      ? 'Ej. Compra de papelería y tóner'
+                      ? 'Ej. Ajuste mensual de gastos o compra de papelería'
                       : 'Ej. Corte / ajuste mensual de refrendos'
                   }
                   className="w-full px-3 py-2 rounded-xl border border-[#E6DDF5] text-sm"
@@ -1845,20 +2379,30 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className={form.tipo === 'Refrendo' ? 'sm:col-span-2' : ''}>
+                <div
+                  className={
+                    form.tipo === 'Refrendo' ||
+                    (isCreador && amountModalMode === 'fijar' && !editingRegistro)
+                      ? 'sm:col-span-2'
+                      : ''
+                  }
+                >
                   <label className="block text-xs font-medium text-[#55476E] mb-1">
-                    {form.tipo === 'Refrendo' &&
-                    isCreador &&
-                    refrendoModalMode === 'fijar' &&
+                    {isCreador &&
+                    amountModalMode === 'fijar' &&
                     !editingRegistro
-                      ? 'Nuevo total acumulado del mes ($)'
+                      ? `Nuevo total acumulado de ${form.tipo === 'Gasto' ? 'gastos' : 'refrendos'} del mes ($)`
                       : 'Monto real ($)'}
                   </label>
                   <input
                     type="text"
                     inputMode="decimal"
                     required
-                    placeholder="Ej. $1,808,484.55"
+                    placeholder={
+                      form.tipo === 'Gasto'
+                        ? 'Ej. $294,878.63'
+                        : 'Ej. $1,808,484.55'
+                    }
                     value={form.monto_real}
                     onChange={(e) =>
                       setForm({ ...form, monto_real: e.target.value })
@@ -1875,24 +2419,24 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                   )}
                 </div>
 
-                {form.tipo === 'Gasto' && (
-                  <div>
-                    <label className="block text-xs font-medium text-[#55476E] mb-1">
-                      Techo máximo autorizado ($)
-                    </label>
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      required
-                      placeholder="Ej. $294,878.63"
-                      value={form.presupuesto_limite}
-                      onChange={(e) =>
-                        setForm({ ...form, presupuesto_limite: e.target.value })
-                      }
-                      className="w-full px-3 py-2 rounded-xl border border-[#E6DDF5] text-sm font-mono-num"
-                    />
-                  </div>
-                )}
+                {form.tipo === 'Gasto' &&
+                  !(isCreador && amountModalMode === 'fijar' && !editingRegistro) && (
+                    <div>
+                      <label className="block text-xs font-medium text-[#55476E] mb-1">
+                        Techo máximo autorizado ($)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="Ej. $294,878.63"
+                        value={form.presupuesto_limite}
+                        onChange={(e) =>
+                          setForm({ ...form, presupuesto_limite: e.target.value })
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-[#E6DDF5] text-sm font-mono-num"
+                      />
+                    </div>
+                  )}
               </div>
 
               <div>
