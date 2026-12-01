@@ -270,6 +270,42 @@ export function getCurrentLocalHHMM(): string {
   return getMexicoNowParts().hhmm;
 }
 
+export function normalizeHHMM(
+  value: string | null | undefined
+): string | null {
+  if (!value) return null;
+  const match = String(value).trim().match(/(\d{1,2}):(\d{2})/);
+  if (!match) return null;
+  const hh = Number(match[1]);
+  const mm = Number(match[2]);
+  if (
+    Number.isNaN(hh) ||
+    Number.isNaN(mm) ||
+    hh < 0 ||
+    hh > 23 ||
+    mm < 0 ||
+    mm > 59
+  ) {
+    return null;
+  }
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+export function extractHoraEnvioFromEvidenciaUrl(
+  url: string | null | undefined
+): string | null {
+  if (!url) return null;
+  const match = String(url).match(
+    /\/(\d{13})-[a-z0-9]+(?:\.[a-z0-9]+)?(?:[?#]|$)/i
+  );
+  if (!match) return null;
+  const ts = Number(match[1]);
+  if (!Number.isFinite(ts) || ts <= 0) return null;
+  const parsed = new Date(ts);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return getMexicoNowParts(parsed).hhmm;
+}
+
 export function getMinutesUntilHHMM(
   targetHHMM: string | null | undefined,
   referenceHHMM: string = getCurrentLocalHHMM()
@@ -714,11 +750,13 @@ export function calcularPuntualidadEnvio(
   if (estatus !== 'Completada' && estatus !== 'Observada') {
     return 'Pendiente';
   }
-  if (sinHorarioLimite || !horaLimite) {
+  const normLimite = normalizeHHMM(horaLimite);
+  if (sinHorarioLimite || !normLimite) {
     return 'Sin horario límite';
   }
-  if (!horaCompletada) return 'A tiempo';
-  return horaCompletada > horaLimite ? 'A destiempo' : 'A tiempo';
+  const normCompletada = normalizeHHMM(horaCompletada);
+  if (!normCompletada) return 'A tiempo';
+  return normCompletada > normLimite ? 'A destiempo' : 'A tiempo';
 }
 
 export function resolveDailyTasksForBranch(
@@ -745,7 +783,7 @@ export function resolveDailyTasksForBranch(
 
   const catalogTaskIdSet = new Set(guaranteedCatalog.map((t) => t.id));
   const branchActsOnDate = actividades.filter(
-    (a) => a.sucursal_id === sucursal.id && a.fecha === fechaStr
+    (a) => matchesSucursalRecord(a, sucursal) && a.fecha === fechaStr
   );
 
   const usedRecordIds = new Set<string>();
@@ -782,9 +820,42 @@ export function resolveDailyTasksForBranch(
         const effSinLimite = Boolean(resolvedHorario.sin_horario_limite);
         const effHoraLimite = effSinLimite
           ? null
-          : resolvedHorario.hora_limite ?? match.hora_limite ?? null;
+          : normalizeHHMM(resolvedHorario.hora_limite ?? match.hora_limite) ??
+            null;
+        const effHoraCompletada =
+          normalizeHHMM(match.hora_completada) ||
+          extractHoraEnvioFromEvidenciaUrl(match.evidencia_url) ||
+          null;
+        const hasSubmission =
+          match.estatus === 'Completada' ||
+          match.estatus === 'Observada' ||
+          Boolean(match.evidencia_url);
+        const dynamicPuntualidad: PuntualidadActividad = hasSubmission
+          ? effHoraCompletada
+            ? calcularPuntualidadEnvio(
+                match.estatus === 'Pendiente' ? 'Completada' : match.estatus,
+                effHoraCompletada,
+                effHoraLimite,
+                effSinLimite
+              )
+            : match.puntualidad === 'A destiempo' ||
+                match.puntualidad === 'Sin horario límite'
+              ? effSinLimite || !effHoraLimite
+                ? 'Sin horario límite'
+                : match.puntualidad
+              : calcularPuntualidadEnvio(
+                  match.estatus === 'Pendiente' ? 'Completada' : match.estatus,
+                  null,
+                  effHoraLimite,
+                  effSinLimite
+                )
+          : 'Pendiente';
+
         return {
           ...match,
+          sucursal_id: sucursal.id,
+          sucursal_nombre: sucursal.nombre,
+          sucursal: sucursal.nombre,
           titulo: tarea.titulo,
           descripcion:
             tarea.descripcion !== undefined
@@ -797,15 +868,8 @@ export function resolveDailyTasksForBranch(
               : match.dias_semana,
           hora_limite: effHoraLimite,
           sin_horario_limite: effSinLimite,
-          puntualidad:
-            match.puntualidad && match.puntualidad !== 'Pendiente'
-              ? match.puntualidad
-              : calcularPuntualidadEnvio(
-                  match.estatus,
-                  match.hora_completada,
-                  effHoraLimite,
-                  effSinLimite
-                ),
+          hora_completada: effHoraCompletada,
+          puntualidad: dynamicPuntualidad,
         };
       }
 
@@ -824,7 +888,7 @@ export function resolveDailyTasksForBranch(
         dias_semana: tarea.dias_semana,
         hora_limite: resolvedHorario.sin_horario_limite
           ? null
-          : resolvedHorario.hora_limite ?? null,
+          : normalizeHHMM(resolvedHorario.hora_limite) ?? null,
         sin_horario_limite: Boolean(resolvedHorario.sin_horario_limite),
         hora_completada: null,
         estatus: 'Pendiente',
@@ -838,7 +902,7 @@ export function resolveDailyTasksForBranch(
 
   // Include standalone branch-specific records in actividades_diarias that aren't deleted catalog orphans
   const extraStandalone = actividades.filter((a) => {
-    if (a.sucursal_id !== sucursal.id) return false;
+    if (!matchesSucursalRecord(a, sucursal)) return false;
     if (usedRecordIds.has(a.id)) return false;
     const catId = extractCatalogTaskId(a.id);
     if (catId) {
@@ -890,7 +954,16 @@ export function evaluarVencimientoActividad(
     };
   }
 
-  if (!actividad.hora_limite && (!horario || horario.sin_horario_limite)) {
+  const rawLimite =
+    actividad.hora_limite ||
+    (horario && !horario.sin_horario_limite
+      ? actividad.categoria === 'Corte'
+        ? horario.hora_limite_corte || '18:30'
+        : horario.hora_limite_actividad || '09:00'
+      : null);
+  const horaLimite = normalizeHHMM(rawLimite);
+
+  if (!horaLimite) {
     return {
       etiqueta: 'Sin horario límite',
       vencidaPorHora: false,
@@ -898,17 +971,27 @@ export function evaluarVencimientoActividad(
     };
   }
 
-  const horaLimite =
-    actividad.hora_limite ||
-    (actividad.categoria === 'Corte'
-      ? horario?.hora_limite_corte || '18:30'
-      : horario?.hora_limite_actividad || '09:00');
+  const hasSubmission =
+    actividad.estatus === 'Completada' ||
+    actividad.estatus === 'Observada' ||
+    Boolean(actividad.evidencia_url);
 
-  if (actividad.estatus === 'Completada' || actividad.estatus === 'Observada') {
-    if (
-      actividad.puntualidad === 'A destiempo' ||
-      (actividad.hora_completada && actividad.hora_completada > horaLimite)
-    ) {
+  if (hasSubmission) {
+    const horaEnvio =
+      normalizeHHMM(actividad.hora_completada) ||
+      extractHoraEnvioFromEvidenciaUrl(actividad.evidencia_url);
+    const dynamicPunt = horaEnvio
+      ? calcularPuntualidadEnvio(
+          actividad.estatus === 'Pendiente' ? 'Completada' : actividad.estatus,
+          horaEnvio,
+          horaLimite,
+          false
+        )
+      : actividad.puntualidad === 'A destiempo'
+        ? 'A destiempo'
+        : 'A tiempo';
+
+    if (dynamicPunt === 'A destiempo') {
       return {
         etiqueta: 'Completada con retraso',
         vencidaPorHora: false,
@@ -922,7 +1005,8 @@ export function evaluarVencimientoActividad(
     };
   }
 
-  if (horaActualReferencia > horaLimite) {
+  const normNow = normalizeHHMM(horaActualReferencia) || getCurrentLocalHHMM();
+  if (normNow > horaLimite) {
     return {
       etiqueta: 'Vencida',
       vencidaPorHora: true,
@@ -1135,8 +1219,18 @@ export function computeBranchSummaries(
         (a) => a.estatus === 'Completada'
       ).length;
       actividadesVencidas += actividadesSuc.filter((a) => {
+        const hasSub =
+          a.estatus === 'Completada' ||
+          a.estatus === 'Observada' ||
+          Boolean(a.evidencia_url);
         if (targetDate < todayStr) {
-          return a.estatus !== 'Completada' && !a.sin_horario_limite;
+          return (
+            !hasSub &&
+            !a.sin_horario_limite &&
+            Boolean(
+              a.hora_limite || (horarioDia && !horarioDia.sin_horario_limite)
+            )
+          );
         }
         if (targetDate > todayStr) {
           return false;

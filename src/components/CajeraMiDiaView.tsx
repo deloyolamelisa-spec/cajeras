@@ -34,6 +34,7 @@ import {
   MEXICO_TIMEZONE,
   calcularPuntualidadEnvio,
   evaluarVencimientoActividad,
+  extractHoraEnvioFromEvidenciaUrl,
   formatCurrencyClean,
   formatHora12h,
   formatMexicoDateLabel,
@@ -46,6 +47,7 @@ import {
   getTodayLocalYYYYMMDD,
   isLlamadaRealizadaRecord,
   matchesSucursalRecord,
+  normalizeHHMM,
   resolveDailyTasksForBranch,
   roundMoney2,
 } from '../utils/calculations';
@@ -1296,13 +1298,29 @@ export const CajeraMiDiaView: React.FC<CajeraMiDiaViewProps> = ({
         ) : (
           <div className="space-y-3">
             {tareasHoy.map((act) => {
-              const evalInfo = evaluarVencimientoActividad(act, horarioHoy, nowHHMM);
+              const horaEnvio =
+                normalizeHHMM(act.hora_completada) ||
+                extractHoraEnvioFromEvidenciaUrl(act.evidencia_url);
+              const evalInfo = evaluarVencimientoActividad(
+                { ...act, hora_completada: horaEnvio },
+                horarioHoy,
+                nowHHMM
+              );
               const isCompleted = act.estatus === 'Completada';
               const isObservada = act.estatus === 'Observada';
               const isVencida = !isCompleted && !isObservada && evalInfo.vencidaPorHora;
               const isUploading = uploadingId === act.id;
+              const dynPunt =
+                isCompleted || isObservada
+                  ? calcularPuntualidadEnvio(
+                      act.estatus,
+                      horaEnvio,
+                      evalInfo.horaLimite,
+                      act.sin_horario_limite || evalInfo.horaLimite === null
+                    )
+                  : 'Pendiente';
               const isLateSubmission =
-                act.puntualidad === 'A destiempo' ||
+                dynPunt === 'A destiempo' ||
                 evalInfo.etiqueta === 'Completada con retraso';
               const minsLeft =
                 !isCompleted && !act.sin_horario_limite && evalInfo.horaLimite
@@ -1405,8 +1423,8 @@ export const CajeraMiDiaView: React.FC<CajeraMiDiaViewProps> = ({
                             }`}
                           >
                             {isLateSubmission ? 'A destiempo' : 'A tiempo'}
-                            {act.hora_completada
-                              ? ` · ${formatHora12h(act.hora_completada)}`
+                            {horaEnvio
+                              ? ` · ${formatHora12h(horaEnvio)}`
                               : ''}
                           </span>
                         )}

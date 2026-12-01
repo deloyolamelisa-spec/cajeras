@@ -30,14 +30,17 @@ import {
 } from '../types/controlops';
 import { DEFAULT_FRASES_MOTIVACIONALES, DIAS_SEMANA } from '../data/mockData';
 import {
+  calcularPuntualidadEnvio,
   evaluarVencimientoActividad,
   extractCatalogTaskId,
+  extractHoraEnvioFromEvidenciaUrl,
   formatHora12h,
   getCurrentLocalHHMM,
   getMexicoNowParts,
   getMinutesUntilHHMM,
   getTodayLocalYYYYMMDD,
   isFixedBaseTask,
+  normalizeHHMM,
   resolveDailyTasksForBranch,
 } from '../utils/calculations';
 import { ServiceResult, uploadEvidenciaFoto } from '../services/controlOpsService';
@@ -326,14 +329,14 @@ export const ActividadesView: React.FC<ActividadesViewProps> = ({
         const h = horarios.find(
           (hor) => hor.sucursal_id === a.sucursal_id && hor.dia === diaActivo
         );
-        const ev = evaluarVencimientoActividad(a, h);
+        const ev = evaluarVencimientoActividad(a, h, nowHHMM);
         return (
           ev.etiqueta === 'Vencida' || ev.etiqueta === 'Completada con retraso'
         );
       }
       return a.estatus === filterEstatus;
     });
-  }, [dayScopedActividades, filterEstatus, horarios, diaActivo]);
+  }, [dayScopedActividades, filterEstatus, horarios, diaActivo, nowHHMM]);
 
   const stats = useMemo(() => {
     const base = dayScopedActividades;
@@ -343,7 +346,7 @@ export const ActividadesView: React.FC<ActividadesViewProps> = ({
       const h = horarios.find(
         (hor) => hor.sucursal_id === a.sucursal_id && hor.dia === diaActivo
       );
-      const ev = evaluarVencimientoActividad(a, h);
+      const ev = evaluarVencimientoActividad(a, h, nowHHMM);
       return (
         ev.vencidaPorHora || ev.etiqueta === 'Completada con retraso'
       );
@@ -357,7 +360,7 @@ export const ActividadesView: React.FC<ActividadesViewProps> = ({
       vencidas,
       conEvidencia,
     };
-  }, [dayScopedActividades, horarios, diaActivo]);
+  }, [dayScopedActividades, horarios, diaActivo, nowHHMM]);
 
   const activeHorarioBanner = useMemo(() => {
     if (selectedSucursalId === 'todas') {
@@ -525,12 +528,31 @@ export const ActividadesView: React.FC<ActividadesViewProps> = ({
         );
         return;
       }
-      const nowTime = new Date().toTimeString().slice(0, 5);
+      const nowTime = getCurrentLocalHHMM();
+      const horarioTarget = horarios.find(
+        (h) => h.sucursal_id === target.sucursal_id && h.dia === diaActivo
+      );
+      const evalUpload = evaluarVencimientoActividad(
+        target,
+        horarioTarget,
+        nowTime
+      );
+      const effLim = evalUpload.horaLimite;
+      const effSinLim = effLim === null;
+      const puntUpload = calcularPuntualidadEnvio(
+        'Completada',
+        nowTime,
+        effLim,
+        effSinLim
+      );
       const saveRes = (await onUpdateActividad({
         ...target,
         evidencia_url: res.url,
         estatus: 'Completada',
-        hora_completada: target.hora_completada || nowTime,
+        hora_limite: effLim,
+        sin_horario_limite: effSinLim,
+        hora_completada: nowTime,
+        puntualidad: puntUpload,
       })) as ServiceResult | undefined;
       if (saveRes && !saveRes.ok) {
         setUploadNotice(
@@ -1152,7 +1174,14 @@ export const ActividadesView: React.FC<ActividadesViewProps> = ({
             const horarioSuc = horarios.find(
               (h) => h.sucursal_id === act.sucursal_id && h.dia === diaActivo
             );
-            const evalHorario = evaluarVencimientoActividad(act, horarioSuc);
+            const horaEnvio =
+              normalizeHHMM(act.hora_completada) ||
+              extractHoraEnvioFromEvidenciaUrl(act.evidencia_url);
+            const evalHorario = evaluarVencimientoActividad(
+              { ...act, hora_completada: horaEnvio },
+              horarioSuc,
+              nowHHMM
+            );
             const isUploading = uploadingId === act.id;
 
             return (
@@ -1285,19 +1314,19 @@ export const ActividadesView: React.FC<ActividadesViewProps> = ({
                     ) : evalHorario.etiqueta === 'Vencida' ? (
                       <span className="inline-flex items-center gap-1 text-[#BE123C] font-semibold">
                         <AlertTriangle className="h-3.5 w-3.5" />
-                        Fuera de horario (límite {evalHorario.horaLimite})
+                        Vencida / Fuera de horario (límite {evalHorario.horaLimite})
                       </span>
                     ) : evalHorario.etiqueta === 'Completada con retraso' ? (
                       <span className="inline-flex items-center gap-1 text-[#B45309] font-semibold">
                         <Clock className="h-3.5 w-3.5" />
-                        Con retraso · Subida {act.hora_completada} (límite{' '}
+                        A destiempo · Subida {horaEnvio || '—'} (límite{' '}
                         {evalHorario.horaLimite})
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 text-[#15803D] font-medium">
                         <CheckCircle2 className="h-3.5 w-3.5" />
-                        {act.hora_completada
-                          ? `A tiempo · Subida ${act.hora_completada} (límite ${evalHorario.horaLimite})`
+                        {horaEnvio
+                          ? `A tiempo · Subida ${horaEnvio} (límite ${evalHorario.horaLimite})`
                           : `En tiempo · Límite ${evalHorario.horaLimite}`}
                       </span>
                     )}

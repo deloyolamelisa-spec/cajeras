@@ -5,6 +5,8 @@ import {
   BellRing,
   CalendarRange,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Eye,
   Filter,
@@ -38,11 +40,14 @@ import {
   calcularPuntualidadEnvio,
   computeBranchSummaries,
   evaluarVencimientoActividad,
+  extractHoraEnvioFromEvidenciaUrl,
   formatCurrencyClean,
   formatHora12h,
   formatPercent,
   getDiaSemanaFromDate,
+  getMexicoNowParts,
   getTodayLocalYYYYMMDD,
+  normalizeHHMM,
   parseMoneyInput,
   resolveDailyTasksForBranch,
   roundMoney2,
@@ -62,8 +67,15 @@ type ValidacionFilter =
   | 'todas'
   | 'a_tiempo'
   | 'a_destiempo'
+  | 'vencidas'
+  | 'pendientes'
   | 'aprobadas'
   | 'observadas';
+type EstadoPuntualidadDetalle =
+  | 'a_tiempo'
+  | 'a_destiempo'
+  | 'vencida'
+  | 'pendiente';
 
 interface RankingViewProps {
   summaries: BranchMetricSummary[];
@@ -138,6 +150,8 @@ export const RankingView: React.FC<RankingViewProps> = ({
   const [todayStr, setTodayStr] = useState<string>(() =>
     getTodayLocalYYYYMMDD()
   );
+  const [nowHHMM, setNowHHMM] = useState<string>(() => getMexicoNowParts().hhmm);
+  const [expandedBranchId, setExpandedBranchId] = useState<string | null>(null);
 
   const [panelTab, setPanelTab] = useState<PanelTabId>('resumen');
   const [criterion, setCriterion] = useState<RankingCriterion>('consolidado');
@@ -154,7 +168,9 @@ export const RankingView: React.FC<RankingViewProps> = ({
 
   useEffect(() => {
     const syncToday = () => {
-      const latest = getTodayLocalYYYYMMDD();
+      const parts = getMexicoNowParts();
+      const latest = parts.yyyyMmDd;
+      setNowHHMM(parts.hhmm);
       setTodayStr((prev) => {
         if (prev !== latest) {
           setValidacionFecha((vf) => (vf === prev ? latest : vf));
@@ -163,7 +179,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
         return prev;
       });
     };
-    const interval = window.setInterval(syncToday, 30000);
+    const interval = window.setInterval(syncToday, 15000);
     window.addEventListener('focus', syncToday);
     document.addEventListener('visibilitychange', syncToday);
     return () => {
@@ -363,6 +379,8 @@ export const RankingView: React.FC<RankingViewProps> = ({
     const rows: {
       actividad: ActividadDiaria;
       puntualidad: NonNullable<ActividadDiaria['puntualidad']>;
+      estadoPuntualidad: EstadoPuntualidadDetalle;
+      horaEnvio: string | null;
       validacion: NonNullable<ActividadDiaria['validacion_admin']>;
       horaLimiteEfectiva: string | null;
       hasSubmission: boolean;
@@ -389,34 +407,81 @@ export const RankingView: React.FC<RankingViewProps> = ({
       for (const act of resolved) {
         if (filterCajera !== 'todas') {
           const normFilter = filterCajera.trim().toLowerCase();
-          const cajName = (act.cajera_nombre || act.responsable || suc.responsable_caja || '')
+          const cajName = (
+            act.cajera_nombre ||
+            act.responsable ||
+            suc.responsable_caja ||
+            ''
+          )
             .trim()
             .toLowerCase();
           if (cajName !== normFilter) continue;
         }
-        const evalInfo = evaluarVencimientoActividad(act, horarioSuc);
-        const effSinLimite = Boolean(act.sin_horario_limite || evalInfo.horaLimite === null);
+        const horaEnvio =
+          normalizeHHMM(act.hora_completada) ||
+          extractHoraEnvioFromEvidenciaUrl(act.evidencia_url) ||
+          null;
+        const actWithRealHora: ActividadDiaria = {
+          ...act,
+          hora_completada: horaEnvio,
+        };
+        const evalInfo = evaluarVencimientoActividad(
+          actWithRealHora,
+          horarioSuc,
+          nowHHMM
+        );
+        const effSinLimite = Boolean(
+          act.sin_horario_limite || evalInfo.horaLimite === null
+        );
         const effLimite = effSinLimite ? null : evalInfo.horaLimite;
-        const puntualidad =
-          act.puntualidad && act.puntualidad !== 'Pendiente'
-            ? act.puntualidad
-            : calcularPuntualidadEnvio(
-                act.estatus,
-                act.hora_completada,
-                effLimite,
-                effSinLimite
-              );
-        const validacion: NonNullable<ActividadDiaria['validacion_admin']> =
-          act.validacion_admin ||
-          (act.estatus === 'Observada' ? 'Rechazada' : 'Pendiente');
         const hasSubmission =
           act.estatus === 'Completada' ||
           act.estatus === 'Observada' ||
           Boolean(act.evidencia_url);
 
+        const puntualidad: NonNullable<ActividadDiaria['puntualidad']> =
+          hasSubmission
+            ? horaEnvio
+              ? calcularPuntualidadEnvio(
+                  act.estatus === 'Pendiente' ? 'Completada' : act.estatus,
+                  horaEnvio,
+                  effLimite,
+                  effSinLimite
+                )
+              : act.puntualidad === 'A destiempo' ||
+                  act.puntualidad === 'Sin horario límite'
+                ? effSinLimite || !effLimite
+                  ? 'Sin horario límite'
+                  : act.puntualidad
+                : calcularPuntualidadEnvio(
+                    act.estatus === 'Pendiente' ? 'Completada' : act.estatus,
+                    null,
+                    effLimite,
+                    effSinLimite
+                  )
+            : 'Pendiente';
+
+        let estadoPuntualidad: EstadoPuntualidadDetalle;
+        if (hasSubmission) {
+          estadoPuntualidad =
+            puntualidad === 'A destiempo' ? 'a_destiempo' : 'a_tiempo';
+        } else if (targetDate < todayStr) {
+          estadoPuntualidad = !effSinLimite && effLimite ? 'vencida' : 'pendiente';
+        } else if (targetDate > todayStr) {
+          estadoPuntualidad = 'pendiente';
+        } else {
+          estadoPuntualidad = evalInfo.vencidaPorHora ? 'vencida' : 'pendiente';
+        }
+
+        const validacion: NonNullable<ActividadDiaria['validacion_admin']> =
+          act.validacion_admin ||
+          (act.estatus === 'Observada' ? 'Rechazada' : 'Pendiente');
+
         rows.push({
-          actividad: act,
+          actividad: actWithRealHora,
           puntualidad,
+          estadoPuntualidad,
+          horaEnvio,
           validacion,
           horaLimiteEfectiva: effLimite,
           hasSubmission,
@@ -428,6 +493,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
   }, [
     validacionFecha,
     todayStr,
+    nowHHMM,
     activeSummaries,
     usuarios,
     horarios,
@@ -440,10 +506,16 @@ export const RankingView: React.FC<RankingViewProps> = ({
     const total = dailyComplianceRows.length;
     const enviadas = dailyComplianceRows.filter((r) => r.hasSubmission).length;
     const aTiempo = dailyComplianceRows.filter(
-      (r) => r.hasSubmission && r.puntualidad === 'A tiempo'
+      (r) => r.estadoPuntualidad === 'a_tiempo'
     ).length;
     const aDestiempo = dailyComplianceRows.filter(
-      (r) => r.hasSubmission && r.puntualidad === 'A destiempo'
+      (r) => r.estadoPuntualidad === 'a_destiempo'
+    ).length;
+    const vencidas = dailyComplianceRows.filter(
+      (r) => r.estadoPuntualidad === 'vencida'
+    ).length;
+    const pendientes = dailyComplianceRows.filter(
+      (r) => r.estadoPuntualidad === 'pendiente'
     ).length;
     const porValidar = dailyComplianceRows.filter(
       (r) => r.hasSubmission && r.validacion === 'Pendiente'
@@ -459,6 +531,8 @@ export const RankingView: React.FC<RankingViewProps> = ({
       enviadas,
       aTiempo,
       aDestiempo,
+      vencidas,
+      pendientes,
       porValidar,
       aprobadas,
       observadas,
@@ -471,9 +545,13 @@ export const RankingView: React.FC<RankingViewProps> = ({
         case 'enviadas':
           return r.hasSubmission;
         case 'a_tiempo':
-          return r.hasSubmission && r.puntualidad === 'A tiempo';
+          return r.estadoPuntualidad === 'a_tiempo';
         case 'a_destiempo':
-          return r.hasSubmission && r.puntualidad === 'A destiempo';
+          return r.estadoPuntualidad === 'a_destiempo';
+        case 'vencidas':
+          return r.estadoPuntualidad === 'vencida';
+        case 'pendientes':
+          return r.estadoPuntualidad === 'pendiente';
         case 'aprobadas':
           return r.validacion === 'Aprobada';
         case 'observadas':
@@ -496,11 +574,18 @@ export const RankingView: React.FC<RankingViewProps> = ({
       const completadas = sucRows.filter(
         (r) => r.actividad.estatus === 'Completada'
       ).length;
+      const enviadas = sucRows.filter((r) => r.hasSubmission).length;
       const aTiempo = sucRows.filter(
-        (r) => r.hasSubmission && r.puntualidad === 'A tiempo'
+        (r) => r.estadoPuntualidad === 'a_tiempo'
       ).length;
       const aDestiempo = sucRows.filter(
-        (r) => r.hasSubmission && r.puntualidad === 'A destiempo'
+        (r) => r.estadoPuntualidad === 'a_destiempo'
+      ).length;
+      const vencidas = sucRows.filter(
+        (r) => r.estadoPuntualidad === 'vencida'
+      ).length;
+      const pendientes = sucRows.filter(
+        (r) => r.estadoPuntualidad === 'pendiente'
       ).length;
       const aprobadas = sucRows.filter(
         (r) => r.validacion === 'Aprobada'
@@ -511,15 +596,29 @@ export const RankingView: React.FC<RankingViewProps> = ({
       ).length;
       return {
         summary: s,
+        rows: sucRows,
         total,
         completadas,
+        enviadas,
         aTiempo,
         aDestiempo,
+        vencidas,
+        pendientes,
         aprobadas,
         observadas,
       };
     });
   }, [activeSummaries, dailyComplianceRows]);
+
+  const expandedBranchStat = useMemo(
+    () =>
+      expandedBranchId
+        ? branchComplianceStats.find(
+            (st) => st.summary.sucursal.id === expandedBranchId
+          ) ?? null
+        : null,
+    [branchComplianceStats, expandedBranchId]
+  );
 
   const handleValidateEvidence = async (
     act: ActividadDiaria,
@@ -1297,18 +1396,29 @@ export const RankingView: React.FC<RankingViewProps> = ({
               <h2 className="font-display text-base font-bold text-[#1F172B]">
                 Avance diario de actividades y puntualidad ({validacionFecha})
               </h2>
-              <p className="text-xs text-[#7A6B93] mt-0.5">
-                {evidenceSummaryCounts.enviadas} de {evidenceSummaryCounts.total} actividades enviadas ·{' '}
+              <p className="text-xs text-[#7A6B93] mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                <span>
+                  {evidenceSummaryCounts.enviadas} de {evidenceSummaryCounts.total}{' '}
+                  actividades enviadas ·
+                </span>
                 <span className="font-semibold text-[#15803D]">
                   {evidenceSummaryCounts.aTiempo} a tiempo
-                </span>{' '}
-                ·{' '}
+                </span>
+                <span>·</span>
                 <span className="font-semibold text-[#C2410C]">
                   {evidenceSummaryCounts.aDestiempo} a destiempo
-                </span>{' '}
-                ·{' '}
+                </span>
+                <span>·</span>
+                <span className="font-semibold text-[#BE123C]">
+                  {evidenceSummaryCounts.vencidas} vencidas
+                </span>
+                <span>·</span>
+                <span className="font-semibold text-[#55476E]">
+                  {evidenceSummaryCounts.pendientes} pendientes
+                </span>
+                <span>·</span>
                 <span className="font-semibold text-[#4338CA]">
-                  {evidenceSummaryCounts.aprobadas} validadas
+                  {evidenceSummaryCounts.aprobadas} aprobadas
                 </span>
               </p>
             </div>
@@ -1318,18 +1428,32 @@ export const RankingView: React.FC<RankingViewProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#F3ECFC] text-[#5B21B6] hover:bg-[#E7DAFA] transition-colors self-start sm:self-auto"
             >
               <ShieldCheck className="h-3.5 w-3.5" />
-              Ir a Validaciones ({evidenceSummaryCounts.porValidar} pendientes)
+              Ir a Validaciones ({evidenceSummaryCounts.porValidar} por validar)
             </button>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 p-5">
             {branchComplianceStats.map((st) => {
-              const pctDone =
-                st.total > 0 ? Math.round((st.completadas / st.total) * 100) : 0;
+              const pctSent =
+                st.total > 0 ? Math.round((st.enviadas / st.total) * 100) : 0;
+              const isExpanded = expandedBranchId === st.summary.sucursal.id;
               return (
-                <div
+                <button
                   key={st.summary.sucursal.id}
-                  className="rounded-xl border border-[#EAE3F5] bg-[#FCFAFE] p-4 space-y-2.5"
+                  type="button"
+                  onClick={() =>
+                    setExpandedBranchId((prev) =>
+                      prev === st.summary.sucursal.id
+                        ? null
+                        : st.summary.sucursal.id
+                    )
+                  }
+                  aria-expanded={isExpanded}
+                  className={`text-left rounded-xl border p-4 space-y-2.5 transition-all cursor-pointer ${
+                    isExpanded
+                      ? 'border-[#7C3AED] bg-[#FAF5FF] ring-2 ring-[#C4B5FD]/60'
+                      : 'border-[#EAE3F5] bg-[#FCFAFE] hover:border-[#C4B5FD] hover:bg-[#FAF7FE]'
+                  }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -1340,15 +1464,15 @@ export const RankingView: React.FC<RankingViewProps> = ({
                         Cajera: {st.summary.sucursal.responsable_caja}
                       </p>
                     </div>
-                    <span className="font-mono-num text-xs font-bold text-[#5B21B6]">
-                      {st.completadas}/{st.total} ({pctDone}%)
+                    <span className="font-mono-num text-xs font-bold text-[#5B21B6] shrink-0">
+                      {st.enviadas}/{st.total} ({pctSent}%)
                     </span>
                   </div>
 
                   <div className="h-2 rounded-full bg-[#EFE9F8] overflow-hidden">
                     <div
                       className="h-full rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#EC4899]"
-                      style={{ width: `${pctDone}%` }}
+                      style={{ width: `${pctSent}%` }}
                     />
                   </div>
 
@@ -1359,19 +1483,183 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     <span className="px-2 py-0.5 rounded-md bg-[#FFF7ED] text-[#C2410C] font-semibold">
                       {st.aDestiempo} a destiempo
                     </span>
+                    <span className="px-2 py-0.5 rounded-md bg-[#FFF1F2] text-[#BE123C] font-semibold">
+                      {st.vencidas} vencidas
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-[#F4F1FA] text-[#55476E] font-semibold">
+                      {st.pendientes} pendientes
+                    </span>
                     <span className="px-2 py-0.5 rounded-md bg-[#EEF2FF] text-[#4338CA] font-semibold">
                       {st.aprobadas} aprobadas
                     </span>
                     {st.observadas > 0 && (
-                      <span className="px-2 py-0.5 rounded-md bg-[#FFF1F2] text-[#BE123C] font-semibold">
+                      <span className="px-2 py-0.5 rounded-md bg-[#FFF1F2] border border-[#FECDD3] text-[#BE123C] font-semibold">
                         {st.observadas} observadas
                       </span>
                     )}
                   </div>
-                </div>
+
+                  <div className="flex items-center justify-between pt-1 text-[11px] font-medium text-[#6D28D9]">
+                    <span>
+                      {isExpanded
+                        ? 'Ocultar desglose de actividades'
+                        : `Ver detalle de las ${st.total} actividades`}
+                    </span>
+                    {isExpanded ? (
+                      <ChevronUp className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                  </div>
+                </button>
               );
             })}
           </div>
+
+          {expandedBranchStat && (
+            <div className="border-t border-[#EAE3F5] bg-[#FAF8FC] p-5 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-sm font-bold text-[#1F172B]">
+                    Detalle de puntualidad — {expandedBranchStat.summary.sucursal.nombre} ({validacionFecha})
+                  </h3>
+                  <p className="text-[11px] text-[#7A6B93] mt-0.5">
+                    Cajera: {expandedBranchStat.summary.sucursal.responsable_caja} ·{' '}
+                    <span className="font-semibold text-[#15803D]">
+                      {expandedBranchStat.aTiempo} a tiempo
+                    </span>{' '}
+                    ·{' '}
+                    <span className="font-semibold text-[#C2410C]">
+                      {expandedBranchStat.aDestiempo} a destiempo
+                    </span>{' '}
+                    ·{' '}
+                    <span className="font-semibold text-[#BE123C]">
+                      {expandedBranchStat.vencidas} vencidas
+                    </span>{' '}
+                    ·{' '}
+                    <span className="font-semibold text-[#55476E]">
+                      {expandedBranchStat.pendientes} pendientes
+                    </span>{' '}
+                    ({expandedBranchStat.total} actividades)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setExpandedBranchId(null)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-white border border-[#E6DDF5] text-[#5B21B6] hover:bg-[#F3ECFC] self-start sm:self-auto"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  Cerrar detalle
+                </button>
+              </div>
+
+              <div className="bg-white rounded-xl border border-[#EAE3F5] divide-y divide-[#F3EEF9] overflow-hidden">
+                {expandedBranchStat.rows.map((row) => {
+                  const statusBadge =
+                    row.estadoPuntualidad === 'a_tiempo'
+                      ? {
+                          label:
+                            row.puntualidad === 'Sin horario límite'
+                              ? 'A tiempo (Sin límite)'
+                              : 'A tiempo',
+                          cls: 'bg-[#ECFDF5] text-[#15803D]',
+                        }
+                      : row.estadoPuntualidad === 'a_destiempo'
+                        ? {
+                            label: 'A destiempo',
+                            cls: 'bg-[#FFF7ED] text-[#C2410C]',
+                          }
+                        : row.estadoPuntualidad === 'vencida'
+                          ? {
+                              label: 'Vencida',
+                              cls: 'bg-[#FFF1F2] text-[#BE123C]',
+                            }
+                          : {
+                              label: 'Pendiente',
+                              cls: 'bg-[#F4F1FA] text-[#55476E]',
+                            };
+
+                  return (
+                    <div
+                      key={`${row.actividad.id}-${row.actividad.sucursal_id}`}
+                      className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-[#FCFAFE]"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-bold text-[#1F172B]">
+                            {row.actividad.titulo}
+                          </span>
+                          {row.validacion === 'Aprobada' && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#EEF2FF] text-[#4338CA]">
+                              Aprobada
+                            </span>
+                          )}
+                          {(row.actividad.estatus === 'Observada' ||
+                            row.validacion === 'Rechazada') && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#FFF1F2] text-[#BE123C]">
+                              Observada
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#6E5F87] font-mono-num">
+                          <span>
+                            Límite:{' '}
+                            <strong className="text-[#1F172B]">
+                              {row.horaLimiteEfectiva
+                                ? formatHora12h(row.horaLimiteEfectiva)
+                                : 'Sin horario límite'}
+                            </strong>
+                          </span>
+                          <span>
+                            Foto subida:{' '}
+                            <strong
+                              className={
+                                row.horaEnvio
+                                  ? row.estadoPuntualidad === 'a_destiempo'
+                                    ? 'text-[#C2410C]'
+                                    : 'text-[#15803D]'
+                                  : 'text-[#8B7CA5]'
+                              }
+                            >
+                              {row.horaEnvio
+                                ? formatHora12h(row.horaEnvio)
+                                : row.hasSubmission
+                                  ? 'Enviada (sin hora)'
+                                  : 'Sin envío'}
+                            </strong>
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {row.actividad.evidencia_url && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setLightboxImg({
+                                url: row.actividad.evidencia_url!,
+                                title: row.actividad.titulo,
+                                subtitle: `${expandedBranchStat.summary.sucursal.nombre} · ${expandedBranchStat.summary.sucursal.responsable_caja}`,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#E6DDF5] bg-[#FAF8FC] text-[11px] font-semibold text-[#5B21B6] hover:bg-[#F3ECFC]"
+                          >
+                            <Eye className="h-3 w-3" />
+                            Ver foto
+                          </button>
+                        )}
+                        <span
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${statusBadge.cls}`}
+                        >
+                          {statusBadge.label}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </section>
       )}
 
@@ -1387,7 +1675,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 </h2>
               </div>
               <p className="text-xs text-[#7A6B93] mt-0.5">
-                Revisa cada fotografía enviada por las sucursales, su hora de envío frente al límite activo (A tiempo / A destiempo) y valida u observa.
+                Revisa cada fotografía enviada por las sucursales, su hora de envío frente al límite activo (A tiempo / A destiempo / Vencida / Pendiente) y valida u observa.
               </p>
             </div>
 
@@ -1409,6 +1697,14 @@ export const RankingView: React.FC<RankingViewProps> = ({
                   {
                     id: 'a_destiempo',
                     label: `A destiempo (${evidenceSummaryCounts.aDestiempo})`,
+                  },
+                  {
+                    id: 'vencidas',
+                    label: `Vencidas (${evidenceSummaryCounts.vencidas})`,
+                  },
+                  {
+                    id: 'pendientes',
+                    label: `Pendientes (${evidenceSummaryCounts.pendientes})`,
                   },
                   {
                     id: 'aprobadas',
@@ -1466,6 +1762,8 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 ({
                   actividad: act,
                   puntualidad,
+                  estadoPuntualidad,
+                  horaEnvio,
                   validacion,
                   horaLimiteEfectiva,
                   hasSubmission,
@@ -1530,24 +1828,34 @@ export const RankingView: React.FC<RankingViewProps> = ({
                                 : 'Sin horario límite'}
                             </span>
 
-                            {act.hora_completada && (
+                            {horaEnvio && (
                               <span className="font-mono-num text-[#55476E]">
-                                Envío: <strong>{formatHora12h(act.hora_completada)}</strong>
+                                Envío: <strong>{formatHora12h(horaEnvio)}</strong>
                               </span>
                             )}
 
                             <span
                               className={`px-2 py-0.5 rounded-md font-semibold ${
-                                puntualidad === 'A tiempo'
-                                  ? 'bg-[#ECFDF5] text-[#15803D]'
-                                  : puntualidad === 'A destiempo'
+                                estadoPuntualidad === 'a_tiempo'
+                                  ? puntualidad === 'Sin horario límite'
+                                    ? 'bg-[#F3ECFC] text-[#5B21B6]'
+                                    : 'bg-[#ECFDF5] text-[#15803D]'
+                                  : estadoPuntualidad === 'a_destiempo'
                                     ? 'bg-[#FFF7ED] text-[#C2410C]'
-                                    : puntualidad === 'Sin horario límite'
-                                      ? 'bg-[#F3ECFC] text-[#5B21B6]'
-                                      : 'bg-[#FEF9C3] text-[#A16207]'
+                                    : estadoPuntualidad === 'vencida'
+                                      ? 'bg-[#FFF1F2] text-[#BE123C]'
+                                      : 'bg-[#F4F1FA] text-[#55476E]'
                               }`}
                             >
-                              {puntualidad}
+                              {estadoPuntualidad === 'a_tiempo'
+                                ? puntualidad === 'Sin horario límite'
+                                  ? 'Sin horario límite'
+                                  : 'A tiempo'
+                                : estadoPuntualidad === 'a_destiempo'
+                                  ? 'A destiempo'
+                                  : estadoPuntualidad === 'vencida'
+                                    ? 'Vencida'
+                                    : 'Pendiente'}
                             </span>
 
                             <span

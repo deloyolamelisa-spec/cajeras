@@ -37,12 +37,14 @@ import {
   addDaysYYYYMMDD,
   calcularPuntualidadEnvio,
   ensureBaseDailyCatalogTasks,
+  extractHoraEnvioFromEvidenciaUrl,
   extractLlamadaBatchInfo,
   getLlamadaLocalDate,
   getMexicoNowParts,
   getTodayLocalYYYYMMDD,
   isLlamadaRealizadaRecord,
   matchesSucursalRecord,
+  normalizeHHMM,
   normalizeSucursalNameForDb,
   parseMoneyInput,
   roundMoney2,
@@ -2036,13 +2038,14 @@ function normalizeActividadFromDb(
   const rawSucNombre = String(
     row.sucursal_nombre ?? row.sucursal ?? ''
   ).trim();
-  const matchedSuc =
-    sucursales.find((s) => s.id === rawSucId) ||
-    sucursales.find(
-      (s) => s.nombre.toLowerCase() === rawSucNombre.toLowerCase()
-    );
+  const matchedSuc = sucursales.find((s) =>
+    matchesSucursalRecord(
+      { sucursal_id: rawSucId, sucursal_nombre: rawSucNombre, sucursal: rawSucNombre },
+      s
+    )
+  );
 
-  const rawEstatus = String(row.estatus ?? 'Pendiente');
+  const rawEstatus = String(row.estatus ?? row.estado ?? 'Pendiente').trim();
   const estatus: ActividadDiaria['estatus'] =
     rawEstatus === 'Completada' ||
     rawEstatus === 'Observada' ||
@@ -2050,41 +2053,90 @@ function normalizeActividadFromDb(
       ? rawEstatus
       : 'Pendiente';
 
+  const evidenciaUrl =
+    (typeof row.evidencia_url === 'string' && row.evidencia_url.trim()) ||
+    (typeof row.foto_url === 'string' && row.foto_url.trim()) ||
+    (typeof row.url_evidencia === 'string' && row.url_evidencia.trim()) ||
+    null;
+
   const rawDias = row.dias_semana;
   const diasSemana = Array.isArray(rawDias)
     ? (rawDias.filter((d) => typeof d === 'string') as ActividadDiaria['dias_semana'])
     : undefined;
 
-  const horaLimite =
-    typeof row.hora_limite === 'string' ? row.hora_limite : undefined;
+  const rawHoraLimite =
+    (typeof row.hora_limite === 'string' && row.hora_limite.trim()) ||
+    (typeof row.horario_limite === 'string' && row.horario_limite.trim()) ||
+    null;
+  const horaLimite = normalizeHHMM(rawHoraLimite) ?? undefined;
   const sinHorarioLimite =
     row.sin_horario_limite !== undefined && row.sin_horario_limite !== null
       ? Boolean(row.sin_horario_limite)
       : undefined;
-  const horaCompletada =
-    typeof row.hora_completada === 'string' ? row.hora_completada : null;
 
-  const rawPunt = String(row.puntualidad ?? '');
-  const puntualidad: ActividadDiaria['puntualidad'] =
-    rawPunt === 'A tiempo' ||
-    rawPunt === 'A destiempo' ||
-    rawPunt === 'Sin horario límite' ||
-    rawPunt === 'Pendiente'
-      ? rawPunt
-      : calcularPuntualidadEnvio(
-          estatus,
+  const isSubmitted =
+    estatus === 'Completada' ||
+    estatus === 'Observada' ||
+    Boolean(evidenciaUrl);
+
+  const rawHoraCompletada =
+    (typeof row.hora_completada === 'string' && row.hora_completada.trim()) ||
+    (typeof row.hora_entrega === 'string' && row.hora_entrega.trim()) ||
+    null;
+
+  const createdAtHora =
+    isSubmitted && typeof row.created_at === 'string' && row.created_at.trim()
+      ? (() => {
+          const parsed = new Date(row.created_at);
+          return Number.isNaN(parsed.getTime())
+            ? null
+            : getMexicoNowParts(parsed).hhmm;
+        })()
+      : null;
+
+  const horaCompletada =
+    normalizeHHMM(rawHoraCompletada) ||
+    (isSubmitted ? extractHoraEnvioFromEvidenciaUrl(evidenciaUrl) : null) ||
+    createdAtHora ||
+    null;
+
+  const rawPunt = String(row.puntualidad ?? '').trim();
+  const puntualidad: ActividadDiaria['puntualidad'] = isSubmitted
+    ? horaCompletada
+      ? calcularPuntualidadEnvio(
+          estatus === 'Pendiente' ? 'Completada' : estatus,
           horaCompletada,
           horaLimite,
           sinHorarioLimite
-        );
+        )
+      : rawPunt === 'A destiempo' || rawPunt === 'Sin horario límite'
+        ? sinHorarioLimite || !horaLimite
+          ? 'Sin horario límite'
+          : rawPunt
+        : calcularPuntualidadEnvio(
+            estatus === 'Pendiente' ? 'Completada' : estatus,
+            null,
+            horaLimite,
+            sinHorarioLimite
+          )
+    : 'Pendiente';
 
-  const rawVal = String(row.validacion_admin ?? '');
+  const rawVal = String(row.validacion_admin ?? '').trim();
   const validacion_admin: ActividadDiaria['validacion_admin'] =
     rawVal === 'Aprobada' || rawVal === 'Rechazada' || rawVal === 'Pendiente'
       ? rawVal
       : estatus === 'Observada'
         ? 'Rechazada'
-        : 'Pendiente';
+        : row.validado === true
+          ? 'Aprobada'
+          : 'Pendiente';
+
+  const resolvedTitle = String(
+    row.titulo ??
+      row.nombre_actividad ??
+      row.actividad_nombre ??
+      'Actividad'
+  ).trim();
 
   return {
     id: String(
@@ -2101,7 +2153,7 @@ function normalizeActividadFromDb(
           : undefined,
     cajera_id:
       typeof row.cajera_id === 'string' ? row.cajera_id : undefined,
-    titulo: String(row.titulo ?? 'Actividad'),
+    titulo: resolvedTitle || 'Actividad',
     descripcion:
       typeof row.descripcion === 'string' ? row.descripcion : undefined,
     categoria:
@@ -2124,10 +2176,13 @@ function normalizeActividadFromDb(
     estatus,
     puntualidad,
     validacion_admin,
-    evidencia_url:
-      typeof row.evidencia_url === 'string' ? row.evidencia_url : null,
+    evidencia_url: evidenciaUrl,
     observaciones:
-      typeof row.observaciones === 'string' ? row.observaciones : '',
+      typeof row.observaciones === 'string'
+        ? row.observaciones
+        : typeof row.notas_supervisor === 'string'
+          ? row.notas_supervisor
+          : '',
   };
 }
 
@@ -2136,6 +2191,51 @@ function mergeActividadDbRowWithInput(
   dbRow: Record<string, unknown>
 ): ActividadDiaria {
   const normalizedDb = normalizeActividadFromDb(dbRow);
+  const hasTitulo =
+    dbRow.titulo !== undefined ||
+    dbRow.nombre_actividad !== undefined ||
+    dbRow.actividad_nombre !== undefined;
+  const hasHoraLimite =
+    dbRow.hora_limite !== undefined || dbRow.horario_limite !== undefined;
+  const hasHoraCompletada =
+    dbRow.hora_completada !== undefined || dbRow.hora_entrega !== undefined;
+  const hasEstatus =
+    dbRow.estatus !== undefined || dbRow.estado !== undefined;
+  const hasValidacion =
+    dbRow.validacion_admin !== undefined || dbRow.validado !== undefined;
+  const hasEvidencia =
+    dbRow.evidencia_url !== undefined ||
+    dbRow.foto_url !== undefined ||
+    dbRow.url_evidencia !== undefined;
+  const hasObs =
+    dbRow.observaciones !== undefined || dbRow.notas_supervisor !== undefined;
+
+  const mergedEstatus = hasEstatus ? normalizedDb.estatus : orig.estatus;
+  const mergedEvidencia =
+    hasEvidencia && normalizedDb.evidencia_url
+      ? normalizedDb.evidencia_url
+      : orig.evidencia_url;
+  const mergedHoraLimite =
+    hasHoraLimite && normalizedDb.hora_limite
+      ? normalizedDb.hora_limite
+      : orig.hora_limite;
+  const mergedSinLimite =
+    dbRow.sin_horario_limite !== undefined
+      ? normalizedDb.sin_horario_limite
+      : orig.sin_horario_limite;
+  const mergedHoraCompletada =
+    (hasHoraCompletada && normalizedDb.hora_completada
+      ? normalizedDb.hora_completada
+      : orig.hora_completada) ||
+    extractHoraEnvioFromEvidenciaUrl(mergedEvidencia) ||
+    null;
+  const mergedPuntualidad = calcularPuntualidadEnvio(
+    mergedEstatus,
+    mergedHoraCompletada,
+    mergedHoraLimite,
+    mergedSinLimite
+  );
+
   return {
     ...orig,
     id:
@@ -2160,7 +2260,7 @@ function mergeActividadDbRowWithInput(
         : orig.cajera_nombre,
     cajera_id:
       dbRow.cajera_id !== undefined ? normalizedDb.cajera_id : orig.cajera_id,
-    titulo: dbRow.titulo !== undefined ? normalizedDb.titulo : orig.titulo,
+    titulo: hasTitulo ? normalizedDb.titulo : orig.titulo,
     descripcion:
       dbRow.descripcion !== undefined
         ? normalizedDb.descripcion
@@ -2176,36 +2276,16 @@ function mergeActividadDbRowWithInput(
       dbRow.dias_semana !== undefined
         ? normalizedDb.dias_semana
         : orig.dias_semana,
-    hora_limite:
-      dbRow.hora_limite !== undefined
-        ? normalizedDb.hora_limite
-        : orig.hora_limite,
-    sin_horario_limite:
-      dbRow.sin_horario_limite !== undefined
-        ? normalizedDb.sin_horario_limite
-        : orig.sin_horario_limite,
-    hora_completada:
-      dbRow.hora_completada !== undefined
-        ? normalizedDb.hora_completada
-        : orig.hora_completada,
-    estatus:
-      dbRow.estatus !== undefined ? normalizedDb.estatus : orig.estatus,
-    puntualidad:
-      dbRow.puntualidad !== undefined
-        ? normalizedDb.puntualidad
-        : orig.puntualidad,
-    validacion_admin:
-      dbRow.validacion_admin !== undefined
-        ? normalizedDb.validacion_admin
-        : orig.validacion_admin,
-    evidencia_url:
-      dbRow.evidencia_url !== undefined
-        ? normalizedDb.evidencia_url
-        : orig.evidencia_url,
-    observaciones:
-      dbRow.observaciones !== undefined
-        ? normalizedDb.observaciones
-        : orig.observaciones,
+    hora_limite: mergedHoraLimite,
+    sin_horario_limite: mergedSinLimite,
+    hora_completada: mergedHoraCompletada,
+    estatus: mergedEstatus,
+    puntualidad: mergedPuntualidad,
+    validacion_admin: hasValidacion
+      ? normalizedDb.validacion_admin
+      : orig.validacion_admin,
+    evidencia_url: mergedEvidencia,
+    observaciones: hasObs ? normalizedDb.observaciones : orig.observaciones,
   };
 }
 
@@ -2273,14 +2353,20 @@ function buildActividadPayload(
   const safeCajeraNombre =
     (actividad.cajera_nombre || actividad.responsable || '').trim();
 
-  const computedPuntualidad =
-    actividad.puntualidad ||
-    calcularPuntualidadEnvio(
-      actividad.estatus,
-      actividad.hora_completada,
-      actividad.hora_limite,
-      actividad.sin_horario_limite
-    );
+  const effHoraLimite = actividad.sin_horario_limite
+    ? null
+    : normalizeHHMM(actividad.hora_limite) ?? null;
+  const effHoraEntrega =
+    normalizeHHMM(actividad.hora_completada) ||
+    extractHoraEnvioFromEvidenciaUrl(actividad.evidencia_url) ||
+    null;
+
+  const computedPuntualidad = calcularPuntualidadEnvio(
+    actividad.estatus,
+    effHoraEntrega,
+    effHoraLimite,
+    actividad.sin_horario_limite
+  );
   const computedValidacion =
     actividad.validacion_admin ||
     (actividad.estatus === 'Observada' ? 'Rechazada' : 'Pendiente');
@@ -2293,19 +2379,27 @@ function buildActividadPayload(
     cajera_nombre: safeCajeraNombre,
     cajera_id: (actividad.cajera_id || '').trim(),
     titulo: actividad.titulo,
+    nombre_actividad: actividad.titulo,
+    actividad_nombre: actividad.titulo,
     descripcion: actividad.descripcion ?? '',
     categoria: actividad.categoria,
     responsable: actividad.responsable || safeCajeraNombre,
     fecha: actividad.fecha,
     dias_semana: actividad.dias_semana ?? [],
-    hora_limite: actividad.hora_limite ?? null,
+    hora_limite: effHoraLimite,
+    horario_limite: effHoraLimite,
     sin_horario_limite: Boolean(actividad.sin_horario_limite),
-    hora_completada: actividad.hora_completada ?? null,
+    hora_completada: effHoraEntrega,
+    hora_entrega: effHoraEntrega,
     estatus: actividad.estatus,
+    estado: actividad.estatus,
     puntualidad: computedPuntualidad,
     validacion_admin: computedValidacion,
+    validado: computedValidacion === 'Aprobada',
     evidencia_url: actividad.evidencia_url ?? null,
+    url_evidencia: actividad.evidencia_url ?? null,
     observaciones: actividad.observaciones ?? '',
+    notas_supervisor: actividad.observaciones ?? '',
   };
 
   const { validColumns, missingColumns, omitGeneratedId } =
