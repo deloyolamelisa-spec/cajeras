@@ -480,18 +480,50 @@ export async function loadAllOperationalData(): Promise<LoadedOperationalData> {
       [SUPABASE_TABLES.GASTOS_REFRENDOS]: gastosRes.data?.length ?? 0,
     };
 
-    const sucursales =
+    const metasRaw =
+      !metasRes.error && metasRes.data && metasRes.data.length > 0
+        ? (metasRes.data as MetaSucursal[])
+        : readLocal(STORAGE_KEYS.METAS, INITIAL_METAS_SUCURSAL);
+
+    const sucursalesRaw =
       !sucursalesRes.error && sucursalesRes.data && sucursalesRes.data.length > 0
         ? (sucursalesRes.data as Sucursal[])
         : readLocal(STORAGE_KEYS.SUCURSALES, INITIAL_SUCURSALES);
+
+    const sucursales = sucursalesRaw.map((s) => {
+      const m = metasRaw.find((mt) => mt.sucursal_id === s.id);
+      const dia = Number(s.meta_llamadas_diarias ?? m?.meta_llamadas_diarias ?? 30);
+      const safeDia = Number.isFinite(dia) && dia >= 0 ? dia : 30;
+      const mesRaw = s.meta_llamadas_mes ?? m?.meta_llamadas_mes;
+      const safeMes =
+        mesRaw !== undefined && mesRaw !== null && Number.isFinite(Number(mesRaw))
+          ? Number(mesRaw)
+          : safeDia * 30;
+      return {
+        ...s,
+        meta_llamadas_diarias: safeDia,
+        meta_llamadas_mes: safeMes,
+      };
+    });
     if (!sucursalesRes.error && sucursalesRes.data && sucursalesRes.data.length > 0) {
       writeLocal(STORAGE_KEYS.SUCURSALES, sucursales);
     }
 
-    const metas =
-      !metasRes.error && metasRes.data && metasRes.data.length > 0
-        ? (metasRes.data as MetaSucursal[])
-        : readLocal(STORAGE_KEYS.METAS, INITIAL_METAS_SUCURSAL);
+    const metas = metasRaw.map((m) => {
+      const s = sucursales.find((sc) => sc.id === m.sucursal_id);
+      const dia = Number(m.meta_llamadas_diarias ?? s?.meta_llamadas_diarias ?? 30);
+      const safeDia = Number.isFinite(dia) && dia >= 0 ? dia : 30;
+      const mesRaw = m.meta_llamadas_mes ?? s?.meta_llamadas_mes;
+      const safeMes =
+        mesRaw !== undefined && mesRaw !== null && Number.isFinite(Number(mesRaw))
+          ? Number(mesRaw)
+          : safeDia * 30;
+      return {
+        ...m,
+        meta_llamadas_diarias: safeDia,
+        meta_llamadas_mes: safeMes,
+      };
+    });
     if (!metasRes.error && metasRes.data && metasRes.data.length > 0) {
       writeLocal(STORAGE_KEYS.METAS, metas);
     }
@@ -3378,6 +3410,14 @@ export async function saveHorariosBatch(
 
 function buildSucursalPayload(sucursal: Sucursal) {
   const metaLlam = Number(sucursal.meta_llamadas_diarias);
+  const safeMetaLlam = Number.isFinite(metaLlam) ? Math.round(metaLlam) : 30;
+  const metaLlamMes = Number(sucursal.meta_llamadas_mes);
+  const safeMetaLlamMes =
+    sucursal.meta_llamadas_mes !== undefined &&
+    sucursal.meta_llamadas_mes !== null &&
+    Number.isFinite(metaLlamMes)
+      ? Math.round(metaLlamMes)
+      : safeMetaLlam * 30;
   const metaAct = Number(sucursal.meta_actividades_diarias);
   const metaRef = Number(sucursal.meta_refrendos_mensual);
   const techo = Number(sucursal.techo_gasto_mensual);
@@ -3387,7 +3427,8 @@ function buildSucursalPayload(sucursal: Sucursal) {
     codigo: sucursal.codigo.trim(),
     ciudad: (sucursal.ciudad ?? '').trim(),
     responsable_caja: (sucursal.responsable_caja ?? '').trim(),
-    meta_llamadas_diarias: Number.isFinite(metaLlam) ? metaLlam : 30,
+    meta_llamadas_diarias: safeMetaLlam,
+    meta_llamadas_mes: safeMetaLlamMes,
     meta_actividades_diarias: Number.isFinite(metaAct) ? metaAct : 5,
     meta_refrendos_mensual: Number.isFinite(metaRef) ? roundMoney2(metaRef) : 40,
     techo_gasto_mensual: Number.isFinite(techo) ? roundMoney2(techo) : 0,
@@ -3550,13 +3591,22 @@ export async function saveMetaSucursal(
 
   try {
     const metaLlam = Number(meta.meta_llamadas_diarias);
+    const safeMetaLlam = Number.isFinite(metaLlam) ? Math.round(metaLlam) : 30;
+    const metaLlamMes = Number(meta.meta_llamadas_mes);
+    const safeMetaLlamMes =
+      meta.meta_llamadas_mes !== undefined &&
+      meta.meta_llamadas_mes !== null &&
+      Number.isFinite(metaLlamMes)
+        ? Math.round(metaLlamMes)
+        : safeMetaLlam * 30;
     const metaAct = Number(meta.meta_actividades_diarias);
     const metaRef = Number(meta.meta_refrendos_mensual);
     const techo = Number(meta.techo_gasto_mensual);
     const payload = {
       id: meta.id,
       sucursal_id: meta.sucursal_id,
-      meta_llamadas_diarias: Number.isFinite(metaLlam) ? metaLlam : 30,
+      meta_llamadas_diarias: safeMetaLlam,
+      meta_llamadas_mes: safeMetaLlamMes,
       meta_actividades_diarias: Number.isFinite(metaAct) ? metaAct : 5,
       meta_refrendos_mensual: Number.isFinite(metaRef) ? roundMoney2(metaRef) : 40,
       techo_gasto_mensual: Number.isFinite(techo) ? roundMoney2(techo) : 0,

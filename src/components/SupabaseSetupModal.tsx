@@ -49,6 +49,7 @@ create table if not exists public.${SUPABASE_TABLES.SUCURSALES} (
   ciudad text not null default '',
   responsable_caja text not null default '',
   meta_llamadas_diarias integer not null default 30,
+  meta_llamadas_mes integer not null default 1200,
   meta_actividades_diarias integer not null default 5,
   meta_refrendos_mensual integer not null default 40,
   techo_gasto_mensual numeric not null default 4500,
@@ -60,6 +61,7 @@ create table if not exists public.${SUPABASE_TABLES.METAS} (
   id text primary key,
   sucursal_id text not null,
   meta_llamadas_diarias integer not null default 30,
+  meta_llamadas_mes integer not null default 1200,
   meta_actividades_diarias integer not null default 5,
   meta_refrendos_mensual integer not null default 40,
   techo_gasto_mensual numeric not null default 4500

@@ -164,6 +164,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
   const [filterCajera, setFilterCajera] = useState<string>('todas');
   const [fechaDesde, setFechaDesde] = useState<string>('');
   const [fechaHasta, setFechaHasta] = useState<string>('');
+  const [callsPeriodMode, setCallsPeriodMode] = useState<'dia' | 'mes'>('dia');
   const [validacionFecha, setValidacionFecha] = useState<string>(() =>
     getTodayLocalYYYYMMDD()
   );
@@ -214,6 +215,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
   const [adjustTab, setAdjustTab] = useState<'metas' | 'montos'>('metas');
   const [adjustMetaForm, setAdjustMetaForm] = useState({
     meta_llamadas_diarias: '30',
+    meta_llamadas_mes: '1200',
     meta_actividades_diarias: '9',
     meta_refrendos_mensual: '40',
     techo_gasto_mensual: '0',
@@ -257,7 +259,8 @@ export const RankingView: React.FC<RankingViewProps> = ({
       filterMes !== 'todos' ||
       filterAnio !== 'todos' ||
       filterCajera !== 'todas' ||
-      hasDateRange;
+      hasDateRange ||
+      callsPeriodMode === 'mes';
 
     const monthPrefix =
       filterAnio !== 'todos' && filterMes !== 'todos'
@@ -284,6 +287,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
               cajeraNombre: filterCajera,
               fechaDesde: fechaDesde || undefined,
               fechaHasta: fechaHasta || undefined,
+              callsPeriodMode,
             }
           )
         : summaries;
@@ -299,6 +303,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
     hasDateRange,
     fechaDesde,
     fechaHasta,
+    callsPeriodMode,
     todayStr,
     sucursales,
     llamadas,
@@ -760,7 +765,10 @@ export const RankingView: React.FC<RankingViewProps> = ({
           }
           return b.montoRefrendos - a.montoRefrendos;
         case 'llamadas':
-          return b.pctLlamadas - a.pctLlamadas;
+          if (Math.abs(b.pctLlamadas - a.pctLlamadas) > 0.001) {
+            return b.pctLlamadas - a.pctLlamadas;
+          }
+          return b.llamadasRegistradas - a.llamadasRegistradas;
         case 'consolidado':
         default:
           return b.puntajeGlobal - a.puntajeGlobal;
@@ -825,15 +833,22 @@ export const RankingView: React.FC<RankingViewProps> = ({
           tone: diff >= 0 && s.refrendosMeta > 0 ? 'good' : 'warn',
         };
       }
-      case 'llamadas':
+      case 'llamadas': {
+        const diffLlamadas = s.llamadasRegistradas - s.metaLlamadas;
         return {
-          pct: s.pctLlamadas,
+          pct: Math.min(100, s.pctLlamadas),
           display: isCreador
-            ? `${s.llamadasRegistradas}/${s.metaLlamadas} registradas · ${s.llamadasVerificadas} verif.`
-            : `${s.llamadasRegistradas}/${s.metaLlamadas} registradas`,
-          status: s.pctLlamadas >= 100 ? 'Meta alcanzada' : 'En progreso',
-          tone: s.pctLlamadas >= 100 ? 'good' : 'warn',
+            ? `${s.llamadasRegistradas.toLocaleString('es-MX')} / ${s.metaLlamadas.toLocaleString('es-MX')} llamadas (${formatPercent(s.pctLlamadas, 1)}) · ${s.llamadasVerificadas} verif.`
+            : `${s.llamadasRegistradas.toLocaleString('es-MX')} / ${s.metaLlamadas.toLocaleString('es-MX')} llamadas (${formatPercent(s.pctLlamadas, 1)})`,
+          status:
+            s.metaLlamadas > 0
+              ? diffLlamadas >= 0
+                ? `Superó por +${diffLlamadas.toLocaleString('es-MX')} llamadas`
+                : `Faltan ${Math.abs(diffLlamadas).toLocaleString('es-MX')} llamadas`
+              : 'En progreso',
+          tone: diffLlamadas >= 0 && s.metaLlamadas > 0 ? 'good' : 'warn',
         };
+      }
       case 'consolidado':
       default:
         return {
@@ -899,10 +914,14 @@ export const RankingView: React.FC<RankingViewProps> = ({
             aria-label="Filtrar por mes"
             value={filterMes}
             onChange={(e) => {
-              setFilterMes(e.target.value);
-              if (e.target.value !== 'todos') {
+              const nextMes = e.target.value;
+              setFilterMes(nextMes);
+              if (nextMes !== 'todos') {
                 setFechaDesde('');
                 setFechaHasta('');
+                setCallsPeriodMode('mes');
+              } else if (!hasDateRange) {
+                setCallsPeriodMode('dia');
               }
             }}
             className="px-3 py-2 rounded-xl border border-[#E6DDF5] bg-[#FAF8FC] text-xs font-medium text-[#1F172B] focus:outline-none focus:border-[#7C3AED]"
@@ -1004,9 +1023,13 @@ export const RankingView: React.FC<RankingViewProps> = ({
               onClick={() => {
                 setFechaDesde(todayStr);
                 setFechaHasta(todayStr);
+                setFilterMes('todos');
+                setCallsPeriodMode('dia');
               }}
               className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition-colors ${
-                fechaDesde === todayStr && fechaHasta === todayStr
+                callsPeriodMode === 'dia' &&
+                fechaDesde === todayStr &&
+                fechaHasta === todayStr
                   ? 'border-[#7C3AED] bg-[#7C3AED] text-white'
                   : 'border-[#E6DDF5] bg-[#FAF8FC] hover:bg-[#F3ECFC] text-[#5B21B6]'
               }`}
@@ -1018,9 +1041,10 @@ export const RankingView: React.FC<RankingViewProps> = ({
               onClick={() => {
                 setFechaDesde(`${todayStr.slice(0, 7)}-01`);
                 setFechaHasta(todayStr);
+                setCallsPeriodMode('mes');
               }}
               className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition-colors ${
-                !(fechaDesde === todayStr && fechaHasta === todayStr) &&
+                callsPeriodMode === 'mes' &&
                 (!hasDateRange ||
                   (fechaDesde === `${todayStr.slice(0, 7)}-01` &&
                     fechaHasta === todayStr))
@@ -1036,6 +1060,9 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 onClick={() => {
                   setFechaDesde('');
                   setFechaHasta('');
+                  if (filterMes === 'todos') {
+                    setCallsPeriodMode('dia');
+                  }
                 }}
                 className="px-2.5 py-1.5 rounded-xl border border-[#FECDD3] bg-[#FFF1F2] text-[11px] font-semibold text-[#BE123C]"
               >
@@ -1058,6 +1085,10 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 const m = metas.find(
                   (mt) => mt.sucursal_id === targetSum.sucursal.id
                 );
+                const dailyDefault =
+                  m?.meta_llamadas_diarias ??
+                  targetSum.sucursal.meta_llamadas_diarias ??
+                  30;
                 setAdjustFeedback(null);
                 setAdjustTab(
                   criterion === 'gastos' || criterion === 'refrendos'
@@ -1065,10 +1096,11 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     : 'metas'
                 );
                 setAdjustMetaForm({
-                  meta_llamadas_diarias: String(
-                    m?.meta_llamadas_diarias ??
-                      targetSum.sucursal.meta_llamadas_diarias ??
-                      30
+                  meta_llamadas_diarias: String(dailyDefault),
+                  meta_llamadas_mes: String(
+                    m?.meta_llamadas_mes ??
+                      targetSum.sucursal.meta_llamadas_mes ??
+                      dailyDefault * 30
                   ),
                   meta_actividades_diarias: String(
                     m?.meta_actividades_diarias ??
@@ -1209,15 +1241,17 @@ export const RankingView: React.FC<RankingViewProps> = ({
 
         <div className="bg-white rounded-2xl border border-[#EAE3F5] p-5">
           <p className="text-xs font-medium text-[#7A6B93]">
-            {hasDateRange
-              ? 'Avance de llamadas (rango)'
-              : 'Avance diario de llamadas'}
+            {callsPeriodMode === 'mes'
+              ? 'Avance mensual de llamadas'
+              : hasDateRange && !(fechaDesde === todayStr && fechaHasta === todayStr)
+                ? 'Avance de llamadas (rango)'
+                : 'Avance diario de llamadas'}
           </p>
           <div className="mt-2 flex items-baseline justify-between">
             <span className="font-display text-2xl font-bold text-[#1F172B] tabular-nums">
-              {totals.totalLlamadas}
+              {totals.totalLlamadas.toLocaleString('es-MX')}
               <span className="text-sm font-normal text-[#8B7CA5]">
-                /{totals.metaLlamadas}
+                /{totals.metaLlamadas.toLocaleString('es-MX')}
               </span>
             </span>
             <span className="text-xs text-[#DB2777] font-medium tabular-nums">
@@ -1229,6 +1263,20 @@ export const RankingView: React.FC<RankingViewProps> = ({
               )}
             </span>
           </div>
+          {totals.metaLlamadas > 0 && (() => {
+            const diffLlam = totals.totalLlamadas - totals.metaLlamadas;
+            return (
+              <p
+                className={`mt-1 text-[11px] font-mono-num font-semibold ${
+                  diffLlam >= 0 ? 'text-[#15803D]' : 'text-[#B45309]'
+                }`}
+              >
+                {diffLlam >= 0
+                  ? `Superó por +${diffLlam.toLocaleString('es-MX')} llamadas`
+                  : `Faltan ${Math.abs(diffLlam).toLocaleString('es-MX')} llamadas`}
+              </p>
+            );
+          })()}
         </div>
       </div>
       )}
@@ -1314,31 +1362,68 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 ? 'Ordenadas de mejor disciplina presupuestal (bajo techo máximo) a mayor sobrecosto.'
                 : criterion === 'actividades'
                   ? 'Porcentaje real calculado dinámicamente: (Completadas hoy / Asignadas hoy) × 100.'
-                  : 'Ordenadas de mayor a menor desempeño según el indicador seleccionado.'}
+                  : criterion === 'llamadas'
+                    ? callsPeriodMode === 'mes'
+                      ? 'Ranking por Mes: acumulado mensual de llamadas realizadas vs meta_llamadas_mes, ordenado de mayor a menor %.'
+                      : 'Ranking por Día: llamadas realizadas en el día vs meta_llamadas_diarias, ordenado de mayor a menor %.'
+                    : 'Ordenadas de mayor a menor desempeño según el indicador seleccionado.'}
             </p>
           </div>
 
-          <div
-            className="flex flex-wrap items-center gap-1 p-1 bg-[#F5F0FC] rounded-xl"
-            role="tablist"
-            aria-label="Criterio de ranking"
-          >
-            {CRITERIA_TABS.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={criterion === tab.id}
-                onClick={() => setCriterion(tab.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  criterion === tab.id
-                    ? 'bg-white text-[#5B21B6] shadow-xs'
-                    : 'text-[#6E5F87] hover:text-[#1F172B]'
-                }`}
+          <div className="flex flex-wrap items-center gap-2">
+            {criterion === 'llamadas' && (
+              <div
+                className="flex items-center gap-1 p-1 bg-[#FAF5FF] border border-[#E6DDF5] rounded-xl"
+                role="group"
+                aria-label="Periodo de ranking de llamadas"
               >
-                {tab.label}
-              </button>
-            ))}
+                <button
+                  type="button"
+                  onClick={() => setCallsPeriodMode('dia')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                    callsPeriodMode === 'dia'
+                      ? 'bg-[#7C3AED] text-white shadow-xs'
+                      : 'text-[#5B21B6] hover:bg-[#F3ECFC]'
+                  }`}
+                >
+                  Ranking por Día
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCallsPeriodMode('mes')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                    callsPeriodMode === 'mes'
+                      ? 'bg-[#DB2777] text-white shadow-xs'
+                      : 'text-[#5B21B6] hover:bg-[#F3ECFC]'
+                  }`}
+                >
+                  Ranking por Mes
+                </button>
+              </div>
+            )}
+
+            <div
+              className="flex flex-wrap items-center gap-1 p-1 bg-[#F5F0FC] rounded-xl"
+              role="tablist"
+              aria-label="Criterio de ranking"
+            >
+              {CRITERIA_TABS.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={criterion === tab.id}
+                  onClick={() => setCriterion(tab.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    criterion === tab.id
+                      ? 'bg-white text-[#5B21B6] shadow-xs'
+                      : 'text-[#6E5F87] hover:text-[#1F172B]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -2123,14 +2208,35 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     </td>
 
                     <td className="py-3.5 px-4 text-right tabular-nums">
-                      <div className="font-mono-num font-medium text-[#1F172B]">
-                        {item.llamadasRegistradas}/{item.metaLlamadas}
-                      </div>
-                      <div className="text-xs text-[#7A6B93]">
-                        {isCreador
-                          ? `${item.llamadasVerificadas} verif. · ${item.llamadasFalsas} falsas`
-                          : `${formatPercent(item.pctLlamadas, 0)} de meta`}
-                      </div>
+                      {(() => {
+                        const diffLlam =
+                          item.llamadasRegistradas - item.metaLlamadas;
+                        return (
+                          <>
+                            <div className="font-mono-num font-medium text-[#1F172B]">
+                              {item.llamadasRegistradas.toLocaleString('es-MX')}/
+                              {item.metaLlamadas.toLocaleString('es-MX')} (
+                              {formatPercent(item.pctLlamadas, 1)})
+                            </div>
+                            <div
+                              className={`text-xs font-medium ${
+                                diffLlam >= 0 && item.metaLlamadas > 0
+                                  ? 'text-[#15803D]'
+                                  : 'text-[#B45309]'
+                              }`}
+                            >
+                              {item.metaLlamadas > 0
+                                ? diffLlam >= 0
+                                  ? `Superó por +${diffLlam.toLocaleString('es-MX')}`
+                                  : `Faltan ${Math.abs(diffLlam).toLocaleString('es-MX')}`
+                                : ''}
+                              {isCreador
+                                ? ` · ${item.llamadasVerificadas} verif.`
+                                : ''}
+                            </div>
+                          </>
+                        );
+                      })()}
                     </td>
 
                     <td className="py-3.5 px-4 text-right">
@@ -2166,13 +2272,18 @@ export const RankingView: React.FC<RankingViewProps> = ({
                               const m = metas.find(
                                 (mt) => mt.sucursal_id === item.sucursal.id
                               );
+                              const dailyDefault =
+                                m?.meta_llamadas_diarias ??
+                                item.sucursal.meta_llamadas_diarias ??
+                                30;
                               setAdjustFeedback(null);
                               setAdjustTab('montos');
                               setAdjustMetaForm({
-                                meta_llamadas_diarias: String(
-                                  m?.meta_llamadas_diarias ??
-                                    item.sucursal.meta_llamadas_diarias ??
-                                    30
+                                meta_llamadas_diarias: String(dailyDefault),
+                                meta_llamadas_mes: String(
+                                  m?.meta_llamadas_mes ??
+                                    item.sucursal.meta_llamadas_mes ??
+                                    dailyDefault * 30
                                 ),
                                 meta_actividades_diarias: String(
                                   m?.meta_actividades_diarias ??
@@ -2290,11 +2401,19 @@ export const RankingView: React.FC<RankingViewProps> = ({
             const existingMeta = metas.find(
               (m) => m.sucursal_id === branchObj.id
             );
+            const parsedDia = Math.max(
+              0,
+              Math.round(Number(adjustMetaForm.meta_llamadas_diarias) || 0)
+            );
+            const parsedMes = Math.max(
+              0,
+              Math.round(Number(adjustMetaForm.meta_llamadas_mes) || 0)
+            );
             const nextMeta: MetaSucursal = {
               id: existingMeta?.id || `meta-${branchObj.id}`,
               sucursal_id: branchObj.id,
-              meta_llamadas_diarias:
-                Number(adjustMetaForm.meta_llamadas_diarias) || 30,
+              meta_llamadas_diarias: parsedDia,
+              meta_llamadas_mes: parsedMes,
               meta_actividades_diarias:
                 Number(adjustMetaForm.meta_actividades_diarias) || 9,
               meta_refrendos_mensual: parseMoneyInput(
@@ -2315,6 +2434,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
             const resS = await onSaveSucursal({
               ...branchObj,
               meta_llamadas_diarias: nextMeta.meta_llamadas_diarias,
+              meta_llamadas_mes: nextMeta.meta_llamadas_mes,
               meta_actividades_diarias: nextMeta.meta_actividades_diarias,
               meta_refrendos_mensual: nextMeta.meta_refrendos_mensual,
               techo_gasto_mensual: nextMeta.techo_gasto_mensual,
@@ -2622,11 +2742,16 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     const nextM = metas.find((mt) => mt.sucursal_id === nextId);
                     setAdjustFeedback(null);
                     setAdjustModalBranchId(nextId);
+                    const nextDailyDefault =
+                      nextM?.meta_llamadas_diarias ??
+                      nextSuc?.meta_llamadas_diarias ??
+                      30;
                     setAdjustMetaForm({
-                      meta_llamadas_diarias: String(
-                        nextM?.meta_llamadas_diarias ??
-                          nextSuc?.meta_llamadas_diarias ??
-                          30
+                      meta_llamadas_diarias: String(nextDailyDefault),
+                      meta_llamadas_mes: String(
+                        nextM?.meta_llamadas_mes ??
+                          nextSuc?.meta_llamadas_mes ??
+                          nextDailyDefault * 30
                       ),
                       meta_actividades_diarias: String(
                         nextM?.meta_actividades_diarias ??
@@ -2727,7 +2852,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
                         </label>
                         <input
                           type="number"
-                          min="1"
+                          min="0"
                           value={adjustMetaForm.meta_llamadas_diarias}
                           onChange={(e) =>
                             setAdjustMetaForm({
@@ -2736,6 +2861,23 @@ export const RankingView: React.FC<RankingViewProps> = ({
                             })
                           }
                           className="w-full px-3 py-2 rounded-xl border border-[#E6DDF5] text-sm font-mono-num"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-[#55476E] mb-1">
+                          Meta llamadas/mes
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={adjustMetaForm.meta_llamadas_mes}
+                          onChange={(e) =>
+                            setAdjustMetaForm({
+                              ...adjustMetaForm,
+                              meta_llamadas_mes: e.target.value,
+                            })
+                          }
+                          className="w-full px-3 py-2 rounded-xl border border-[#E6DDF5] text-sm font-mono-num font-semibold text-[#5B21B6]"
                         />
                       </div>
                       <div>

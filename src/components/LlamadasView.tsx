@@ -23,6 +23,7 @@ import {
   EstatusAuditoriaLlamada,
   EstatusVencimiento,
   LlamadaSucursal,
+  MetaSucursal,
   PlantillaWhatsApp,
   ReporteCajeraOpcion,
   RolUsuario,
@@ -53,6 +54,7 @@ import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 interface LlamadasViewProps {
   llamadas: LlamadaSucursal[];
   sucursales: Sucursal[];
+  metas?: MetaSucursal[];
   selectedSucursalId: string;
   userRole: RolUsuario;
   currentUserId?: string;
@@ -152,6 +154,7 @@ function getItemLoanAmount(item: LlamadaSucursal): number {
 export const LlamadasView: React.FC<LlamadasViewProps> = ({
   llamadas,
   sucursales,
+  metas = [],
   selectedSucursalId,
   userRole,
   currentUserId,
@@ -399,13 +402,43 @@ export const LlamadasView: React.FC<LlamadasViewProps> = ({
         getLlamadaLocalDate(l).startsWith(currentMonthPrefix)
     ).length;
 
+    const activeBranches = sucursales.filter((s) => s.activa);
+    const getBranchDailyGoal = (suc: Sucursal): number => {
+      const m = metas.find((mt) => mt.sucursal_id === suc.id);
+      return m?.meta_llamadas_diarias ?? suc.meta_llamadas_diarias ?? 30;
+    };
+    const getBranchMonthlyGoal = (suc: Sucursal): number => {
+      const m = metas.find((mt) => mt.sucursal_id === suc.id);
+      const daily = getBranchDailyGoal(suc);
+      return m?.meta_llamadas_mes ?? suc.meta_llamadas_mes ?? daily * 30;
+    };
+
     const metaDiaria =
       selectedSucursalId === 'todas'
-        ? sucursales.reduce((acc, s) => acc + (s.meta_llamadas_diarias || 30), 0)
-        : sucursales.find((s) => s.id === selectedSucursalId)
-            ?.meta_llamadas_diarias || 30;
+        ? (activeBranches.length > 0 ? activeBranches : sucursales).reduce(
+            (acc, s) => acc + getBranchDailyGoal(s),
+            0
+          )
+        : (() => {
+            const target = sucursales.find((s) => s.id === selectedSucursalId);
+            return target ? getBranchDailyGoal(target) : 30;
+          })();
 
-    const pct = metaDiaria > 0 ? Math.min(100, (registradas / metaDiaria) * 100) : 0;
+    const metaMensual =
+      selectedSucursalId === 'todas'
+        ? (activeBranches.length > 0 ? activeBranches : sucursales).reduce(
+            (acc, s) => acc + getBranchMonthlyGoal(s),
+            0
+          )
+        : (() => {
+            const target = sucursales.find((s) => s.id === selectedSucursalId);
+            return target ? getBranchMonthlyGoal(target) : metaDiaria * 30;
+          })();
+
+    const pct = metaDiaria > 0 ? (registradas / metaDiaria) * 100 : 0;
+    const pctMes = metaMensual > 0 ? (registradasMes / metaMensual) * 100 : 0;
+    const diffDia = registradas - metaDiaria;
+    const diffMes = registradasMes - metaMensual;
     const pctBaseHoy =
       totalBaseHoy > 0 ? Math.min(100, (registradas / totalBaseHoy) * 100) : 0;
     return {
@@ -417,10 +450,14 @@ export const LlamadasView: React.FC<LlamadasViewProps> = ({
       sinAuditar,
       registradasMes,
       metaDiaria,
+      metaMensual,
       pct,
+      pctMes,
+      diffDia,
+      diffMes,
       pctBaseHoy,
     };
-  }, [scopedLlamadas, selectedSucursalId, sucursales, todayStr]);
+  }, [scopedLlamadas, selectedSucursalId, sucursales, metas, todayStr]);
 
   const filteredLlamadas = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -967,43 +1004,32 @@ export const LlamadasView: React.FC<LlamadasViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Daily Goal Progress & Action Header */}
+      {/* Daily & Monthly Goal Progress & Action Header */}
       <section className="bg-white rounded-2xl border border-[#EAE3F5] p-5 md:p-6">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="space-y-1 flex-1">
-            <div className="flex items-center justify-between gap-2 max-w-2xl">
-              <h2 className="font-display text-base font-bold text-[#1F172B]">
-                {isCajera
-                  ? 'Avance de tus bases de hoy'
-                  : 'Avance diario de marcación'}
-              </h2>
-              {isCajera ? (
+          {isCajera ? (
+            <div className="space-y-1 flex-1">
+              <div className="flex items-center justify-between gap-2 max-w-2xl">
+                <h2 className="font-display text-base font-bold text-[#1F172B]">
+                  Avance de tus bases de hoy
+                </h2>
                 <span className="font-mono-num text-sm font-bold text-[#5B21B6]">
                   {metrics.registradas} de {metrics.totalBaseHoy} llamadas de tu
                   base de hoy ({metrics.pctBaseHoy.toFixed(1)}%)
                 </span>
-              ) : (
-                <span className="font-mono-num text-sm font-bold text-[#5B21B6]">
-                  {metrics.registradas} / {metrics.metaDiaria} llamadas (
-                  {metrics.pct.toFixed(0)}%)
-                </span>
-              )}
-            </div>
-            <div className="h-3 w-full max-w-2xl rounded-full bg-[#F3ECFC] overflow-hidden">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-[#7C3AED] to-[#EC4899] transition-all duration-300"
-                style={{
-                  width: `${
-                    isCajera
-                      ? metrics.registradas > 0
+              </div>
+              <div className="h-3 w-full max-w-2xl rounded-full bg-[#F3ECFC] overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-[#7C3AED] to-[#EC4899] transition-all duration-300"
+                  style={{
+                    width: `${
+                      metrics.registradas > 0
                         ? Math.max(2, metrics.pctBaseHoy)
                         : 0
-                      : Math.max(2, metrics.pct)
-                  }%`,
-                }}
-              />
-            </div>
-            {isCajera ? (
+                    }%`,
+                  }}
+                />
+              </div>
               <p className="text-xs text-[#7A6B93] pt-0.5">
                 Hoy ({todayStr}):{' '}
                 <span className="font-mono-num font-semibold text-[#15803D]">
@@ -1019,19 +1045,106 @@ export const LlamadasView: React.FC<LlamadasViewProps> = ({
                   {metrics.registradasMes} llamadas
                 </span>
               </p>
-            ) : (
-              <p className="text-xs text-[#7A6B93] pt-0.5">
-                Meta diaria ({todayStr}): {metrics.metaDiaria} llamadas · Faltan{' '}
-                <span className="font-mono-num font-semibold text-[#1F172B]">
-                  {Math.max(0, metrics.metaDiaria - metrics.registradas)}
-                </span>{' '}
-                hoy · Acumulado del mes:{' '}
-                <span className="font-mono-num font-semibold text-[#5B21B6]">
-                  {metrics.registradasMes} llamadas
-                </span>
-              </p>
-            )}
-          </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 flex-1">
+              {/* Cumplimiento Hoy */}
+              <div className="rounded-xl border border-[#EFE9F8] bg-[#FCFAFE] p-3.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="font-display text-sm font-bold text-[#1F172B]">
+                    Hoy ({todayStr})
+                  </h2>
+                  <span className="font-mono-num text-xs font-bold text-[#5B21B6]">
+                    {metrics.registradas.toLocaleString('es-MX')} /{' '}
+                    {metrics.metaDiaria.toLocaleString('es-MX')} llamadas ·{' '}
+                    {metrics.pct.toFixed(1)}%
+                  </span>
+                </div>
+                <div className="h-2.5 w-full rounded-full bg-[#EFE9F8] overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      metrics.diffDia >= 0
+                        ? 'bg-gradient-to-r from-[#34D399] to-[#16A34A]'
+                        : 'bg-gradient-to-r from-[#7C3AED] to-[#EC4899]'
+                    }`}
+                    style={{
+                      width: `${
+                        metrics.registradas > 0
+                          ? Math.min(100, Math.max(2, metrics.pct))
+                          : 0
+                      }%`,
+                    }}
+                  />
+                </div>
+                <p className="text-xs text-[#7A6B93]">
+                  Meta diaria:{' '}
+                  <span className="font-mono-num font-semibold text-[#1F172B]">
+                    {metrics.metaDiaria.toLocaleString('es-MX')}
+                  </span>{' '}
+                  ·{' '}
+                  {metrics.diffDia >= 0 ? (
+                    <span className="font-mono-num font-semibold text-[#15803D]">
+                      Superó por +{metrics.diffDia.toLocaleString('es-MX')}{' '}
+                      llamadas
+                    </span>
+                  ) : (
+                    <span className="font-mono-num font-semibold text-[#B45309]">
+                      Faltan {Math.abs(metrics.diffDia).toLocaleString('es-MX')}{' '}
+                      llamadas hoy
+                    </span>
+                  )}
+                </p>
+              </div>
+
+              {/* Acumulado del Mes */}
+              <div className="rounded-xl border border-[#EFE9F8] bg-[#FCFAFE] p-3.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="font-display text-sm font-bold text-[#1F172B]">
+                    Acumulado del Mes ({todayStr.slice(0, 7)})
+                  </h2>
+                  <span className="font-mono-num text-xs font-bold text-[#DB2777]">
+                    {metrics.registradasMes.toLocaleString('es-MX')} /{' '}
+                    {metrics.metaMensual.toLocaleString('es-MX')} llamadas ·{' '}
+                    {metrics.pctMes.toFixed(1)}%
+                  </span>
+                </div>
+                <div className="h-2.5 w-full rounded-full bg-[#EFE9F8] overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      metrics.diffMes >= 0
+                        ? 'bg-gradient-to-r from-[#34D399] to-[#16A34A]'
+                        : 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899]'
+                    }`}
+                    style={{
+                      width: `${
+                        metrics.registradasMes > 0
+                          ? Math.min(100, Math.max(2, metrics.pctMes))
+                          : 0
+                      }%`,
+                    }}
+                  />
+                </div>
+                <p className="text-xs text-[#7A6B93]">
+                  Meta mensual:{' '}
+                  <span className="font-mono-num font-semibold text-[#1F172B]">
+                    {metrics.metaMensual.toLocaleString('es-MX')}
+                  </span>{' '}
+                  ·{' '}
+                  {metrics.diffMes >= 0 ? (
+                    <span className="font-mono-num font-semibold text-[#15803D]">
+                      Superó por +{metrics.diffMes.toLocaleString('es-MX')}{' '}
+                      llamadas
+                    </span>
+                  ) : (
+                    <span className="font-mono-num font-semibold text-[#B45309]">
+                      Faltan {Math.abs(metrics.diffMes).toLocaleString('es-MX')}{' '}
+                      llamadas
+                    </span>
+                  )}
+                </p>
+              </div>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             {canImport && (

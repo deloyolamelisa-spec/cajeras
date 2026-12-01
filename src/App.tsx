@@ -1436,6 +1436,7 @@ export default function App() {
                   <LlamadasView
                     llamadas={llamadas}
                     sucursales={sucursales}
+                    metas={metas}
                     selectedSucursalId={effectiveSucursalId}
                     userRole={currentUser.rol}
                     currentUserId={currentUser.id}

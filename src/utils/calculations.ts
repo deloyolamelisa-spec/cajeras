@@ -1067,6 +1067,7 @@ export interface BranchSummaryFilterOptions {
   cajeraNombre?: string; // 'todas' or exact/partial name
   fechaDesde?: string; // 'YYYY-MM-DD'
   fechaHasta?: string; // 'YYYY-MM-DD'
+  callsPeriodMode?: 'auto' | 'dia' | 'mes';
 }
 
 function enumerateDateRange(start: string, end: string, maxDays = 366): string[] {
@@ -1114,18 +1115,6 @@ export function computeBranchSummaries(
     return true;
   };
 
-  const matchesLlamadaDate = (dateStr: string): boolean => {
-    if (hasRange) return matchesRange(dateStr);
-    if (monthPrefix) return Boolean(dateStr && dateStr.startsWith(monthPrefix));
-    return dateStr === todayStr;
-  };
-
-  const matchesFinanceDate = (dateStr: string): boolean => {
-    if (hasRange) return matchesRange(dateStr);
-    if (monthPrefix) return Boolean(dateStr && dateStr.startsWith(monthPrefix));
-    return Boolean(dateStr && dateStr.startsWith(currentMonthPrefix));
-  };
-
   const activityDates: string[] = (() => {
     if (!hasRange) return [todayStr];
     if (rangeStart && rangeEnd) {
@@ -1137,6 +1126,45 @@ export function computeBranchSummaries(
   })();
 
   const rangeDaysCount = Math.max(1, activityDates.length);
+
+  const callsMode = filterOptions?.callsPeriodMode || 'auto';
+  const targetCallMonthPrefix =
+    monthPrefix.length === 7
+      ? monthPrefix
+      : hasRange && (rangeEnd || rangeStart)
+        ? (rangeEnd || rangeStart).slice(0, 7)
+        : currentMonthPrefix;
+  const targetCallDayDate =
+    hasRange && rangeDaysCount === 1
+      ? rangeStart || rangeEnd || todayStr
+      : todayStr;
+
+  const isMonthlyRangeAuto =
+    hasRange &&
+    Boolean(rangeStart) &&
+    rangeStart.endsWith('-01') &&
+    (!rangeEnd || rangeStart.slice(0, 7) === rangeEnd.slice(0, 7));
+
+  const useMonthlyCalls =
+    callsMode === 'mes' ||
+    (callsMode === 'auto' &&
+      ((!hasRange && monthPrefix.length === 7) || isMonthlyRangeAuto));
+
+  const matchesLlamadaDate = (dateStr: string): boolean => {
+    if (callsMode === 'dia') return dateStr === targetCallDayDate;
+    if (callsMode === 'mes') {
+      return Boolean(dateStr && dateStr.startsWith(targetCallMonthPrefix));
+    }
+    if (hasRange) return matchesRange(dateStr);
+    if (monthPrefix) return Boolean(dateStr && dateStr.startsWith(monthPrefix));
+    return dateStr === todayStr;
+  };
+
+  const matchesFinanceDate = (dateStr: string): boolean => {
+    if (hasRange) return matchesRange(dateStr);
+    if (monthPrefix) return Boolean(dateStr && dateStr.startsWith(monthPrefix));
+    return Boolean(dateStr && dateStr.startsWith(currentMonthPrefix));
+  };
 
   const cajeraFilter =
     filterOptions?.cajeraNombre && filterOptions.cajeraNombre !== 'todas'
@@ -1158,9 +1186,8 @@ export function computeBranchSummaries(
   return filteredByCajeraSucursales.map((sucursal) => {
     const metaConfig = metasSucursal.find((m) => m.sucursal_id === sucursal.id);
 
-    const llamadasSuc = llamadas.filter((l) => {
+    const llamadasBranchScoped = llamadas.filter((l) => {
       if (!matchesSucursalRecord(l, sucursal)) return false;
-      if (!matchesLlamadaDate(getLlamadaLocalDate(l))) return false;
       if (
         cajeraFilter &&
         l.cajera_nombre.trim().toLowerCase() !== cajeraFilter &&
@@ -1170,6 +1197,10 @@ export function computeBranchSummaries(
       }
       return true;
     });
+
+    const llamadasSuc = llamadasBranchScoped.filter((l) =>
+      matchesLlamadaDate(getLlamadaLocalDate(l))
+    );
     const llamadasRegistradas = llamadasSuc.filter((l) =>
       isLlamadaRealizadaRecord(l)
     ).length;
@@ -1182,20 +1213,41 @@ export function computeBranchSummaries(
     const llamadasSinAuditar = llamadasSuc.filter(
       (l) => l.estatus_auditoria === 'Sin auditar'
     ).length;
-    const metaDiariaLlamadas =
+
+    const metaLlamadasDiaria =
       metaConfig?.meta_llamadas_diarias || sucursal.meta_llamadas_diarias || 30;
-    let metaLlamadas = metaDiariaLlamadas;
-    if (hasRange && rangeDaysCount > 1) {
-      metaLlamadas = metaDiariaLlamadas * rangeDaysCount;
-    } else if (!hasRange && monthPrefix.length === 7) {
-      const [yy, mm] = monthPrefix.split('-').map(Number);
-      const daysInMo =
-        yy && mm ? new Date(Date.UTC(yy, mm, 0)).getUTCDate() : 30;
-      metaLlamadas = metaDiariaLlamadas * daysInMo;
+    const metaLlamadasMes =
+      metaConfig?.meta_llamadas_mes ??
+      sucursal.meta_llamadas_mes ??
+      metaLlamadasDiaria * 30;
+
+    const llamadasHoyRegistradas = llamadasBranchScoped.filter(
+      (l) =>
+        isLlamadaRealizadaRecord(l) &&
+        getLlamadaLocalDate(l) === targetCallDayDate
+    ).length;
+    const llamadasMesRegistradas = llamadasBranchScoped.filter(
+      (l) =>
+        isLlamadaRealizadaRecord(l) &&
+        getLlamadaLocalDate(l).startsWith(targetCallMonthPrefix)
+    ).length;
+
+    let metaLlamadas = metaLlamadasDiaria;
+    if (useMonthlyCalls) {
+      metaLlamadas = metaLlamadasMes;
+    } else if (callsMode === 'auto' && hasRange && rangeDaysCount > 1) {
+      metaLlamadas = metaLlamadasDiaria * rangeDaysCount;
     }
+
     const pctLlamadas =
-      metaLlamadas > 0
-        ? Math.min(100, (llamadasRegistradas / metaLlamadas) * 100)
+      metaLlamadas > 0 ? (llamadasRegistradas / metaLlamadas) * 100 : 0;
+    const pctLlamadasDiaria =
+      metaLlamadasDiaria > 0
+        ? (llamadasHoyRegistradas / metaLlamadasDiaria) * 100
+        : 0;
+    const pctLlamadasMes =
+      metaLlamadasMes > 0
+        ? (llamadasMesRegistradas / metaLlamadasMes) * 100
         : 0;
 
     let actividadesCompletadas = 0;
@@ -1309,7 +1361,7 @@ export function computeBranchSummaries(
       pctActividades * 0.3 +
         scoreGasto * 0.25 +
         Math.min(100, pctRefrendos) * 0.25 +
-        pctLlamadas * 0.2
+        Math.min(100, pctLlamadas) * 0.2
     );
 
     return {
@@ -1320,6 +1372,12 @@ export function computeBranchSummaries(
       llamadasSinAuditar,
       metaLlamadas,
       pctLlamadas,
+      metaLlamadasDiaria,
+      metaLlamadasMes,
+      llamadasHoyRegistradas,
+      llamadasMesRegistradas,
+      pctLlamadasDiaria,
+      pctLlamadasMes,
       actividadesCompletadas,
       actividadesTotal,
       actividadesVencidas,

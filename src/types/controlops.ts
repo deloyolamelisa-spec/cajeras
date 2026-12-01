@@ -38,6 +38,7 @@ export interface Sucursal {
   ciudad: string;
   responsable_caja: string;
   meta_llamadas_diarias: number;
+  meta_llamadas_mes?: number;
   meta_actividades_diarias: number;
   meta_refrendos_mensual: number;
   techo_gasto_mensual: number;
@@ -48,6 +49,7 @@ export interface MetaSucursal {
   id: string;
   sucursal_id: string;
   meta_llamadas_diarias: number;
+  meta_llamadas_mes?: number;
   meta_actividades_diarias: number;
   meta_refrendos_mensual: number;
   techo_gasto_mensual: number;
@@ -199,6 +201,12 @@ export interface BranchMetricSummary {
   llamadasSinAuditar: number;
   metaLlamadas: number;
   pctLlamadas: number;
+  metaLlamadasDiaria?: number;
+  metaLlamadasMes?: number;
+  llamadasHoyRegistradas?: number;
+  llamadasMesRegistradas?: number;
+  pctLlamadasDiaria?: number;
+  pctLlamadasMes?: number;
   actividadesCompletadas: number;
   actividadesTotal: number;
   actividadesVencidas: number;

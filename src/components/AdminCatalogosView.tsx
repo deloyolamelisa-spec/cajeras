@@ -154,7 +154,15 @@ export const AdminCatalogosView: React.FC<AdminCatalogosViewProps> = ({
     {}
   );
   const [metaNumericText, setMetaNumericText] = useState<
-    Record<string, { meta_refrendos_mensual?: string; techo_gasto_mensual?: string }>
+    Record<
+      string,
+      {
+        meta_llamadas_diarias?: string;
+        meta_llamadas_mes?: string;
+        meta_refrendos_mensual?: string;
+        techo_gasto_mensual?: string;
+      }
+    >
   >({});
 
   // --- Catalogos State ---
@@ -226,6 +234,7 @@ export const AdminCatalogosView: React.FC<AdminCatalogosViewProps> = ({
         ciudad: newBranch.ciudad.trim() || 'CDMX',
         responsable_caja: newBranch.responsable_caja.trim() || 'Por asignar',
         meta_llamadas_diarias: 30,
+        meta_llamadas_mes: 1200,
         meta_actividades_diarias: 5,
         meta_refrendos_mensual: 40,
         techo_gasto_mensual: 4500,
@@ -240,6 +249,7 @@ export const AdminCatalogosView: React.FC<AdminCatalogosViewProps> = ({
         id: `meta-${id}`,
         sucursal_id: id,
         meta_llamadas_diarias: 30,
+        meta_llamadas_mes: 1200,
         meta_actividades_diarias: 5,
         meta_refrendos_mensual: 40,
         techo_gasto_mensual: 4500,
@@ -308,11 +318,21 @@ export const AdminCatalogosView: React.FC<AdminCatalogosViewProps> = ({
   const getEffectiveMeta = (suc: Sucursal): MetaSucursal => {
     if (metaDrafts[suc.id]) return metaDrafts[suc.id];
     const found = metas.find((m) => m.sucursal_id === suc.id);
-    if (found) return found;
+    if (found) {
+      const dia = found.meta_llamadas_diarias ?? suc.meta_llamadas_diarias ?? 30;
+      return {
+        ...found,
+        meta_llamadas_diarias: dia,
+        meta_llamadas_mes:
+          found.meta_llamadas_mes ?? suc.meta_llamadas_mes ?? dia * 30,
+      };
+    }
+    const dia = suc.meta_llamadas_diarias ?? 30;
     return {
       id: `meta-${suc.id}`,
       sucursal_id: suc.id,
-      meta_llamadas_diarias: suc.meta_llamadas_diarias,
+      meta_llamadas_diarias: dia,
+      meta_llamadas_mes: suc.meta_llamadas_mes ?? dia * 30,
       meta_actividades_diarias: suc.meta_actividades_diarias,
       meta_refrendos_mensual: suc.meta_refrendos_mensual,
       techo_gasto_mensual: suc.techo_gasto_mensual,
@@ -322,8 +342,23 @@ export const AdminCatalogosView: React.FC<AdminCatalogosViewProps> = ({
   const handleSaveMetaRow = async (suc: Sucursal) => {
     const base = getEffectiveMeta(suc);
     const txt = metaNumericText[suc.id];
+    const parsedDia =
+      txt?.meta_llamadas_diarias !== undefined
+        ? Math.max(0, Math.round(parseMoneyInput(txt.meta_llamadas_diarias)))
+        : Math.max(0, Math.round(Number(base.meta_llamadas_diarias) || 0));
+    const parsedMes =
+      txt?.meta_llamadas_mes !== undefined
+        ? Math.max(0, Math.round(parseMoneyInput(txt.meta_llamadas_mes)))
+        : Math.max(
+            0,
+            Math.round(
+              Number(base.meta_llamadas_mes ?? parsedDia * 30) || 0
+            )
+          );
     const m: MetaSucursal = {
       ...base,
+      meta_llamadas_diarias: parsedDia,
+      meta_llamadas_mes: parsedMes,
       meta_refrendos_mensual:
         txt?.meta_refrendos_mensual !== undefined
           ? parseMoneyInput(txt.meta_refrendos_mensual)
@@ -341,6 +376,7 @@ export const AdminCatalogosView: React.FC<AdminCatalogosViewProps> = ({
     const resSuc = await onSaveSucursal({
       ...suc,
       meta_llamadas_diarias: m.meta_llamadas_diarias,
+      meta_llamadas_mes: m.meta_llamadas_mes,
       meta_actividades_diarias: m.meta_actividades_diarias,
       meta_refrendos_mensual: m.meta_refrendos_mensual,
       techo_gasto_mensual: m.techo_gasto_mensual,
@@ -989,6 +1025,7 @@ export const AdminCatalogosView: React.FC<AdminCatalogosViewProps> = ({
                 <tr className="border-b border-[#F1ECF9] bg-[#FAF8FC] text-[12px] font-semibold text-[#6E5F87]">
                   <th className="py-3 px-4">Sucursal</th>
                   <th className="py-3 px-4 text-right">Meta llamadas/día</th>
+                  <th className="py-3 px-4 text-right">Meta llamadas/mes</th>
                   <th className="py-3 px-4 text-right">Meta actividades/día</th>
                   <th className="py-3 px-4 text-right">Meta refrendos/mes</th>
                   <th className="py-3 px-4 text-right">
@@ -1000,6 +1037,10 @@ export const AdminCatalogosView: React.FC<AdminCatalogosViewProps> = ({
               <tbody className="divide-y divide-[#F3EEF9] text-xs">
                 {sucursales.map((suc) => {
                   const m = getEffectiveMeta(suc);
+                  const metaMesDisplay =
+                    m.meta_llamadas_mes ??
+                    suc.meta_llamadas_mes ??
+                    (m.meta_llamadas_diarias || 30) * 30;
                   return (
                     <tr key={suc.id} className="hover:bg-[#FCFAFE]">
                       <td className="py-2.5 px-4">
@@ -1007,7 +1048,8 @@ export const AdminCatalogosView: React.FC<AdminCatalogosViewProps> = ({
                           {suc.nombre}
                         </div>
                         <div className="text-[11px] text-[#8B7CA5] font-mono-num">
-                          {suc.codigo} · Techo:{' '}
+                          {suc.codigo} · Llamadas: {m.meta_llamadas_diarias}/día ·{' '}
+                          {metaMesDisplay.toLocaleString('es-MX')}/mes · Techo:{' '}
                           {formatCurrencyClean(m.techo_gasto_mensual)}
                           {m.meta_refrendos_mensual >= 500
                             ? ` · Meta ref.: ${formatCurrencyClean(m.meta_refrendos_mensual)}`
@@ -1017,18 +1059,65 @@ export const AdminCatalogosView: React.FC<AdminCatalogosViewProps> = ({
                       <td className="py-2.5 px-4 text-right">
                         <input
                           type="number"
-                          min="1"
-                          value={m.meta_llamadas_diarias}
-                          onChange={(e) =>
+                          min="0"
+                          aria-label={`Meta llamadas por día ${suc.nombre}`}
+                          value={
+                            metaNumericText[suc.id]?.meta_llamadas_diarias ??
+                            String(m.meta_llamadas_diarias)
+                          }
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setMetaNumericText((p) => ({
+                              ...p,
+                              [suc.id]: {
+                                ...p[suc.id],
+                                meta_llamadas_diarias: raw,
+                              },
+                            }));
                             setMetaDrafts((p) => ({
                               ...p,
                               [suc.id]: {
                                 ...m,
-                                meta_llamadas_diarias: Number(e.target.value) || 0,
+                                meta_llamadas_diarias: Math.max(
+                                  0,
+                                  Math.round(Number(raw) || 0)
+                                ),
                               },
-                            }))
-                          }
+                            }));
+                          }}
                           className="w-20 px-2.5 py-1.5 rounded-lg border border-[#E6DDF5] text-right font-mono-num bg-white"
+                        />
+                      </td>
+                      <td className="py-2.5 px-4 text-right">
+                        <input
+                          type="number"
+                          min="0"
+                          aria-label={`Meta llamadas por mes ${suc.nombre}`}
+                          value={
+                            metaNumericText[suc.id]?.meta_llamadas_mes ??
+                            String(metaMesDisplay)
+                          }
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setMetaNumericText((p) => ({
+                              ...p,
+                              [suc.id]: {
+                                ...p[suc.id],
+                                meta_llamadas_mes: raw,
+                              },
+                            }));
+                            setMetaDrafts((p) => ({
+                              ...p,
+                              [suc.id]: {
+                                ...m,
+                                meta_llamadas_mes: Math.max(
+                                  0,
+                                  Math.round(Number(raw) || 0)
+                                ),
+                              },
+                            }));
+                          }}
+                          className="w-24 px-2.5 py-1.5 rounded-lg border border-[#E6DDF5] text-right font-mono-num font-semibold text-[#5B21B6] bg-white"
                         />
                       </td>
                       <td className="py-2.5 px-4 text-right">
