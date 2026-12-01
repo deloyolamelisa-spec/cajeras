@@ -18,6 +18,7 @@ import {
   Sucursal,
 } from '../types/controlops';
 import {
+  computeBranchSummaries,
   formatCurrencyClean,
   formatMXN,
   formatPercent,
@@ -68,6 +69,7 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
   const isCreador = userRole === 'creador';
   const canMutateModal = isCajera || isCreador;
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
   const [budgetAlert, setBudgetAlert] = useState<{
     level: 'warning' | 'danger';
     sucursalNombre: string;
@@ -95,6 +97,18 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
 
   const [todayStr, setTodayStr] = useState<string>(() =>
     getTodayLocalYYYYMMDD()
+  );
+  const [selectedRefrendoMonth, setSelectedRefrendoMonth] = useState<string>(
+    () => getTodayLocalYYYYMMDD().slice(0, 7)
+  );
+  const [quickRefrendoInputs, setQuickRefrendoInputs] = useState<
+    Record<string, string>
+  >({});
+  const [quickSavingBranchId, setQuickSavingBranchId] = useState<string | null>(
+    null
+  );
+  const [refrendoModalMode, setRefrendoModalMode] = useState<'sumar' | 'fijar'>(
+    'sumar'
   );
 
   useEffect(() => {
@@ -129,7 +143,7 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
     concepto: '',
     monto_real: '1200',
     presupuesto_limite: '1500',
-    cantidad_refrendos: '5',
+    cantidad_refrendos: '0',
     meta_refrendos: '45',
     fecha: todayStr,
     notas: '',
@@ -137,10 +151,12 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
 
   const openCreateModal = () => {
     setEditingRegistro(null);
+    setSaveError(null);
     const preferredTipo: 'Gasto' | 'Refrendo' =
       fixedTab === 'refrendos' || activeTab === 'refrendos'
         ? 'Refrendo'
         : 'Gasto';
+    setRefrendoModalMode('sumar');
     setForm((prev) => ({
       ...prev,
       sucursal_id:
@@ -151,8 +167,13 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
       concepto: '',
       monto_real: '',
       presupuesto_limite: prev.presupuesto_limite || '0',
-      cantidad_refrendos: preferredTipo === 'Refrendo' ? '1' : '0',
-      fecha: getTodayLocalYYYYMMDD(),
+      cantidad_refrendos: '0',
+      fecha:
+        preferredTipo === 'Refrendo' &&
+        selectedRefrendoMonth &&
+        selectedRefrendoMonth !== todayStr.slice(0, 7)
+          ? `${selectedRefrendoMonth}-01`
+          : getTodayLocalYYYYMMDD(),
       notas: '',
     }));
     setReceiptFile(null);
@@ -162,6 +183,7 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
   const openEditModal = (registro: GastoYRefrendo) => {
     if (!isCreador) return;
     setEditingRegistro(registro);
+    setSaveError(null);
     setForm({
       sucursal_id: registro.sucursal_id,
       tipo: registro.tipo,
@@ -209,8 +231,45 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
     return registros.filter((r) => r.sucursal_id === selectedSucursalId);
   }, [registros, selectedSucursalId, sucursales]);
 
+  const refrendoSummaries = useMemo(() => {
+    const monthPrefix = selectedRefrendoMonth || todayStr.slice(0, 7);
+    const computed =
+      sucursales.length > 0
+        ? computeBranchSummaries(
+            sucursales,
+            [],
+            [],
+            registros,
+            [],
+            'lunes',
+            metas || [],
+            [],
+            { monthPrefix }
+          )
+        : summaries;
+    const filtered =
+      selectedSucursalId === 'todas'
+        ? computed
+        : computed.filter((s) => s.sucursal.id === selectedSucursalId);
+    return filtered.slice().sort((a, b) => {
+      if (Math.abs(b.pctRefrendos - a.pctRefrendos) > 0.0001) {
+        return b.pctRefrendos - a.pctRefrendos;
+      }
+      return b.montoRefrendos - a.montoRefrendos;
+    });
+  }, [
+    selectedRefrendoMonth,
+    todayStr,
+    sucursales,
+    registros,
+    metas,
+    summaries,
+    selectedSucursalId,
+  ]);
+
   const periodRollup = useMemo(() => {
     const monthPrefix = todayStr.slice(0, 7);
+    const refMonthPrefix = selectedRefrendoMonth || monthPrefix;
     const gastosHoy = roundMoney2(
       scopedRegistros
         .filter((r) => r.tipo === 'Gasto' && r.fecha === todayStr)
@@ -228,7 +287,9 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
     );
     const refrendosMes = roundMoney2(
       scopedRegistros
-        .filter((r) => r.tipo === 'Refrendo' && r.fecha?.startsWith(monthPrefix))
+        .filter(
+          (r) => r.tipo === 'Refrendo' && r.fecha?.startsWith(refMonthPrefix)
+        )
         .reduce((acc, r) => acc + (Number(r.monto_real) || 0), 0)
     );
     return {
@@ -237,8 +298,9 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
       refrendosHoy,
       refrendosMes,
       monthPrefix,
+      refMonthPrefix,
     };
-  }, [scopedRegistros, todayStr]);
+  }, [scopedRegistros, todayStr, selectedRefrendoMonth]);
 
   const maxChartCeiling = useMemo(() => {
     const vals = visibleSummaries.flatMap((s) => [
@@ -248,11 +310,190 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
     return Math.max(1000, ...vals) * 1.15;
   }, [visibleSummaries]);
 
+  const saveDirectRefrendoAmount = async (opts: {
+    suc: Sucursal;
+    rawAmountInput: string;
+    mode: 'sumar' | 'fijar';
+    fechaStr: string;
+    conceptoOpt?: string;
+    notasOpt?: string;
+    cantidadOpt?: number;
+    evidenciaUrl?: string | null;
+  }): Promise<{ ok: boolean; message?: string; error?: string }> => {
+    const cleaned = parseMoneyInput(opts.rawAmountInput);
+    if (!opts.rawAmountInput.trim()) {
+      return { ok: false, error: 'Ingresa un monto en pesos ($).' };
+    }
+    const monthPrefix = (opts.fechaStr || todayStr).slice(0, 7);
+    const branchMonthRecords = registros.filter(
+      (r) =>
+        r.tipo === 'Refrendo' &&
+        (r.fecha || '').startsWith(monthPrefix) &&
+        matchesSucursalRecord(r, opts.suc)
+    );
+    const currentAccum = roundMoney2(
+      branchMonthRecords.reduce((acc, r) => acc + (Number(r.monto_real) || 0), 0)
+    );
+    const branchMeta = roundMoney2(
+      metas?.find((m) => m.sucursal_id === opts.suc.id)
+        ?.meta_refrendos_mensual ??
+        opts.suc.meta_refrendos_mensual ??
+        0
+    );
+
+    if (opts.mode === 'fijar') {
+      const desired = roundMoney2(cleaned);
+      const delta = roundMoney2(desired - currentAccum);
+      if (Math.abs(delta) < 0.01) {
+        return {
+          ok: true,
+          message: `${opts.suc.nombre}: el acumulado de ${monthPrefix} ya es ${formatMXN(desired, 2)}.`,
+        };
+      }
+      const existingAdj = branchMonthRecords.find(
+        (r) =>
+          r.categoria === 'Ajuste administrativo' ||
+          r.concepto.toLowerCase().includes('ajuste') ||
+          r.concepto.toLowerCase().includes('fijaci')
+      );
+      if (existingAdj && onUpdateRegistro) {
+        const updatedAdj: GastoYRefrendo = {
+          ...existingAdj,
+          sucursal_id: opts.suc.id,
+          sucursal_nombre: opts.suc.nombre,
+          sucursal: opts.suc.nombre,
+          monto_real: roundMoney2((Number(existingAdj.monto_real) || 0) + delta),
+          concepto:
+            opts.conceptoOpt?.trim() ||
+            `Acumulado ajustado (${formatMXN(desired, 2)})`,
+          meta_refrendos: branchMeta,
+          fecha: opts.fechaStr,
+          notas: opts.notasOpt?.trim() ?? existingAdj.notas,
+        };
+        const updRes = await onUpdateRegistro(updatedAdj);
+        if (updRes && updRes.ok === false) {
+          return {
+            ok: false,
+            error:
+              updRes.error ||
+              'No se pudo actualizar el acumulado en Supabase.',
+          };
+        }
+      } else {
+        const nuevoAdj: GastoYRefrendo = {
+          id: `gr-${Date.now()}`,
+          sucursal_id: opts.suc.id,
+          sucursal_nombre: opts.suc.nombre,
+          sucursal: opts.suc.nombre,
+          cajera_id: currentUserId || '',
+          cajera_nombre: currentUserName || opts.suc.responsable_caja || '',
+          tipo: 'Refrendo',
+          categoria: 'Ajuste administrativo',
+          concepto:
+            opts.conceptoOpt?.trim() ||
+            `Fijación de acumulado (${formatMXN(desired, 2)})`,
+          monto_real: delta,
+          presupuesto_limite: 0,
+          cantidad_refrendos: opts.cantidadOpt ?? 0,
+          meta_refrendos: branchMeta,
+          fecha: opts.fechaStr,
+          responsable: currentUserName || 'Creador / Administrador',
+          evidencia_url: opts.evidenciaUrl ?? null,
+          notas: opts.notasOpt?.trim() || 'Fijado desde Refrendos por Sucursal',
+        };
+        const createRes = await onCreateRegistro(nuevoAdj);
+        if (createRes && createRes.ok === false) {
+          return {
+            ok: false,
+            error:
+              createRes.error ||
+              'No se pudo guardar el acumulado en Supabase.',
+          };
+        }
+      }
+      return {
+        ok: true,
+        message: `${opts.suc.nombre}: acumulado de ${monthPrefix} fijado en ${formatMXN(desired, 2)} en Supabase.`,
+      };
+    }
+
+    // mode === 'sumar'
+    if (cleaned === 0) {
+      return { ok: false, error: 'Ingresa un monto diferente de $0.00.' };
+    }
+    const nuevo: GastoYRefrendo = {
+      id: `gr-${Date.now()}`,
+      sucursal_id: opts.suc.id,
+      sucursal_nombre: opts.suc.nombre,
+      sucursal: opts.suc.nombre,
+      cajera_id: currentUserId || '',
+      cajera_nombre: currentUserName || opts.suc.responsable_caja || '',
+      tipo: 'Refrendo',
+      categoria: 'Operación de Sucursal',
+      concepto: opts.conceptoOpt?.trim() || 'Captura de refrendos ($)',
+      monto_real: cleaned,
+      presupuesto_limite: 0,
+      cantidad_refrendos: opts.cantidadOpt ?? 0,
+      meta_refrendos: branchMeta,
+      fecha: opts.fechaStr,
+      responsable: currentUserName || opts.suc.responsable_caja || 'Administración',
+      evidencia_url: opts.evidenciaUrl ?? null,
+      notas: opts.notasOpt?.trim() || '',
+    };
+    const saveRes = await onCreateRegistro(nuevo);
+    if (saveRes && saveRes.ok === false) {
+      return {
+        ok: false,
+        error: saveRes.error || 'No se pudo guardar el monto en Supabase.',
+      };
+    }
+    const nextTotal = roundMoney2(currentAccum + cleaned);
+    return {
+      ok: true,
+      message: `${opts.suc.nombre}: se sumó ${formatMXN(cleaned, 2)} (nuevo acumulado: ${formatMXN(nextTotal, 2)}).`,
+    };
+  };
+
+  const handleQuickRefrendoAction = async (
+    suc: Sucursal,
+    mode: 'sumar' | 'fijar'
+  ) => {
+    const rawVal = quickRefrendoInputs[suc.id] || '';
+    setQuickSavingBranchId(suc.id);
+    setSaveError(null);
+    setSaveSuccess(null);
+    try {
+      const targetFecha =
+        selectedRefrendoMonth === todayStr.slice(0, 7)
+          ? todayStr
+          : `${selectedRefrendoMonth}-01`;
+      const res = await saveDirectRefrendoAmount({
+        suc,
+        rawAmountInput: rawVal,
+        mode,
+        fechaStr: targetFecha,
+      });
+      if (!res.ok) {
+        setSaveError(res.error || 'Error al guardar refrendo.');
+        return;
+      }
+      setQuickRefrendoInputs((prev) => ({ ...prev, [suc.id]: '' }));
+      setSaveSuccess(res.message || 'Monto guardado en Supabase.');
+    } finally {
+      setQuickSavingBranchId(null);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.concepto.trim()) return;
+    const cleanedMonto = parseMoneyInput(form.monto_real);
+    if (!form.monto_real.trim()) {
+      setSaveError('Ingresa un monto en pesos ($).');
+      return;
+    }
     setSaving(true);
     setSaveError(null);
+    setSaveSuccess(null);
     try {
       const targetSucId =
         userRole === 'cajera' ? selectedSucursalId : form.sucursal_id;
@@ -335,6 +576,12 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
         }
       };
 
+      const resolvedConcepto =
+        form.concepto.trim() ||
+        (form.tipo === 'Refrendo'
+          ? 'Captura de refrendos ($)'
+          : 'Registro de gasto');
+
       if (editingRegistro && onUpdateRegistro) {
         const updated: GastoYRefrendo = {
           ...editingRegistro,
@@ -343,8 +590,8 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
           sucursal: safeSucursalNombre,
           tipo: form.tipo,
           categoria: form.categoria,
-          concepto: form.concepto.trim(),
-          monto_real: parseMoneyInput(form.monto_real),
+          concepto: resolvedConcepto,
+          monto_real: cleanedMonto,
           presupuesto_limite:
             form.tipo === 'Gasto' ? parseMoneyInput(form.presupuesto_limite) : 0,
           cantidad_refrendos:
@@ -363,6 +610,43 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
           return;
         }
         evaluateBudgetCeilingAfterSave(updated);
+        setSaveSuccess(
+          `Registro actualizado en Supabase (${formatMXN(updated.monto_real, 2)}).`
+        );
+        setReceiptFile(null);
+        closeModal();
+        return;
+      }
+
+      if (
+        form.tipo === 'Refrendo' &&
+        isCreador &&
+        suc &&
+        refrendoModalMode === 'fijar'
+      ) {
+        const fixRes = await saveDirectRefrendoAmount({
+          suc,
+          rawAmountInput: form.monto_real,
+          mode: 'fijar',
+          fechaStr: safeFecha,
+          conceptoOpt: form.concepto.trim(),
+          notasOpt: form.notas.trim(),
+          cantidadOpt: Number(form.cantidad_refrendos) || 0,
+          evidenciaUrl,
+        });
+        if (!fixRes.ok) {
+          setSaveError(
+            fixRes.error || 'No se pudo fijar el acumulado en Supabase.'
+          );
+          return;
+        }
+        setSaveSuccess(fixRes.message || 'Acumulado guardado en Supabase.');
+        setForm({
+          ...form,
+          concepto: '',
+          monto_real: '',
+          notas: '',
+        });
         setReceiptFile(null);
         closeModal();
         return;
@@ -377,8 +661,8 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
         cajera_nombre: currentUserName || suc?.responsable_caja || '',
         tipo: form.tipo,
         categoria: form.categoria,
-        concepto: form.concepto.trim(),
-        monto_real: parseMoneyInput(form.monto_real),
+        concepto: resolvedConcepto,
+        monto_real: cleanedMonto,
         presupuesto_limite:
           form.tipo === 'Gasto' ? parseMoneyInput(form.presupuesto_limite) : 0,
         cantidad_refrendos:
@@ -402,9 +686,13 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
         return;
       }
       evaluateBudgetCeilingAfterSave(nuevo);
+      setSaveSuccess(
+        `${nuevo.tipo} guardado en Supabase (${safeSucursalNombre}: ${formatMXN(nuevo.monto_real, 2)}).`
+      );
       setForm({
         ...form,
         concepto: '',
+        monto_real: '',
         notas: '',
       });
       setReceiptFile(null);
@@ -425,6 +713,22 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
           <button
             type="button"
             onClick={() => setSaveError(null)}
+            className="font-bold underline shrink-0"
+          >
+            Cerrar
+          </button>
+        </div>
+      )}
+
+      {saveSuccess && (
+        <div
+          role="status"
+          className="rounded-2xl bg-[#ECFDF5] border border-[#BBF7D0] px-4 py-3 text-xs sm:text-sm font-medium text-[#15803D] flex items-center justify-between gap-3"
+        >
+          <span>{saveSuccess}</span>
+          <button
+            type="button"
+            onClick={() => setSaveSuccess(null)}
             className="font-bold underline shrink-0"
           >
             Cerrar
@@ -967,94 +1271,190 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
       {activeTab === 'refrendos' && (
         <div className="space-y-6">
           <section className="bg-white rounded-2xl border border-[#EAE3F5] p-5 md:p-6 space-y-5">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-base font-bold text-[#1F172B]">
                   Desempeño de refrendos por sucursal
                 </h2>
-                <p className="text-xs text-[#7A6B93]">
+                <p className="text-xs text-[#7A6B93] mt-0.5">
                   Hoy ({todayStr}):{' '}
                   <span className="font-mono-num font-bold text-[#15803D]">
-                    {formatCurrencyClean(periodRollup.refrendosHoy)}
+                    {formatMXN(periodRollup.refrendosHoy, 2)}
                   </span>{' '}
-                  · Acumulado del mes ({periodRollup.monthPrefix}):{' '}
+                  · Acumulado del mes ({periodRollup.refMonthPrefix}):{' '}
                   <span className="font-mono-num font-bold text-[#DB2777]">
-                    {formatCurrencyClean(periodRollup.refrendosMes)}
+                    {formatMXN(periodRollup.refrendosMes, 2)}
                   </span>
                 </p>
               </div>
-              <TrendingUp className="h-5 w-5 text-[#DB2777]" />
+              <div className="flex items-center gap-2.5 self-start sm:self-auto">
+                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#55476E]">
+                  <span>Mes:</span>
+                  <input
+                    type="month"
+                    aria-label="Mes de refrendos"
+                    value={selectedRefrendoMonth}
+                    onChange={(e) =>
+                      setSelectedRefrendoMonth(
+                        e.target.value || todayStr.slice(0, 7)
+                      )
+                    }
+                    className="px-2.5 py-1.5 rounded-xl border border-[#E6DDF5] bg-[#FAF8FC] text-xs font-mono-num font-semibold text-[#5B21B6] focus:outline-none focus:border-[#7C3AED]"
+                  />
+                </label>
+                <TrendingUp className="h-5 w-5 text-[#DB2777] shrink-0" />
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {visibleSummaries
-                .slice()
-                .sort((a, b) => b.pctRefrendos - a.pctRefrendos)
-                .map((s) => {
-                  const enMeta = s.pctRefrendos >= 100;
-                  return (
-                    <div
-                      key={s.sucursal.id}
-                      className="rounded-xl border border-[#EAE3F5] bg-[#FCFAFE] p-4 space-y-3"
-                    >
-                      <div className="flex items-start justify-between">
-                        <div>
-                          <h3 className="text-sm font-bold text-[#1F172B]">
-                            {s.sucursal.nombre}
-                          </h3>
-                          <p className="text-xs text-[#7A6B93]">
-                            Responsable: {s.sucursal.responsable_caja}
-                          </p>
-                        </div>
-                        <span
-                          className={`text-xs font-semibold ${
-                            enMeta ? 'text-[#15803D]' : 'text-[#6D28D9]'
-                          }`}
-                        >
-                          {enMeta
-                            ? 'Meta superada'
-                            : `${formatPercent(s.pctRefrendos)} de meta`}
-                        </span>
-                      </div>
+              {refrendoSummaries.map((s) => {
+                const diffMeta = roundMoney2(s.montoRefrendos - s.refrendosMeta);
+                const enMeta = s.refrendosMeta > 0 && diffMeta >= 0;
+                const quickInput = quickRefrendoInputs[s.sucursal.id] ?? '';
+                const parsedQuick = parseMoneyInput(quickInput);
+                const isQuickBusy = quickSavingBranchId === s.sucursal.id;
 
-                      <div className="flex items-baseline justify-between font-mono-num">
-                        {s.refrendosMeta >= 500 ? (
-                          <span className="text-base sm:text-lg font-bold text-[#1F172B]">
-                            {formatCurrencyClean(s.montoRefrendos)}{' '}
-                            <span className="text-xs font-normal text-[#8B7CA5]">
-                              / {formatCurrencyClean(s.refrendosMeta)}
-                            </span>
-                          </span>
-                        ) : (
-                          <span className="text-lg font-bold text-[#1F172B]">
-                            {s.refrendosRealizados}{' '}
-                            <span className="text-xs font-normal text-[#8B7CA5]">
-                              / {s.refrendosMeta} refrendos
-                            </span>
-                          </span>
-                        )}
-                        <span className="text-sm font-semibold text-[#BE185D]">
-                          {s.refrendosMeta >= 500
-                            ? `${s.refrendosRealizados} op.`
-                            : formatCurrencyClean(s.montoRefrendos)}
-                        </span>
+                return (
+                  <div
+                    key={s.sucursal.id}
+                    className="rounded-xl border border-[#EAE3F5] bg-[#FCFAFE] p-4 space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-bold text-[#1F172B] truncate">
+                          {s.sucursal.nombre}
+                        </h3>
+                        <p className="text-xs text-[#7A6B93] truncate">
+                          Responsable: {s.sucursal.responsable_caja}
+                        </p>
                       </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-xs font-bold font-mono-num shrink-0 ${
+                          enMeta
+                            ? 'bg-[#ECFDF5] text-[#15803D]'
+                            : 'bg-[#F3ECFC] text-[#6D28D9]'
+                        }`}
+                      >
+                        {formatPercent(s.pctRefrendos, 1)} de meta
+                      </span>
+                    </div>
 
-                      <div className="h-2.5 w-full rounded-full bg-[#EFE9F8] overflow-hidden">
-                        <div
-                          className={`h-full rounded-full ${
-                            enMeta
-                              ? 'bg-[#16A34A]'
-                              : 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899]'
-                          }`}
-                          style={{
-                            width: `${Math.min(100, Math.max(4, s.pctRefrendos))}%`,
-                          }}
-                        />
+                    <div className="grid grid-cols-2 gap-3 pt-0.5">
+                      <div>
+                        <p className="text-[11px] font-medium text-[#7A6B93]">
+                          Monto acumulado ({periodRollup.refMonthPrefix})
+                        </p>
+                        <p className="text-base sm:text-lg font-bold font-mono-num text-[#1F172B]">
+                          {formatMXN(s.montoRefrendos, 2)}
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <p className="text-[11px] font-medium text-[#7A6B93]">
+                          Meta del mes ($)
+                        </p>
+                        <p className="text-sm sm:text-base font-semibold font-mono-num text-[#55476E]">
+                          {formatMXN(s.refrendosMeta, 2)}
+                        </p>
                       </div>
                     </div>
-                  );
-                })}
+
+                    <div className="h-2.5 w-full rounded-full bg-[#EFE9F8] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          enMeta
+                            ? 'bg-[#16A34A]'
+                            : 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899]'
+                        }`}
+                        style={{
+                          width: `${
+                            s.pctRefrendos <= 0
+                              ? 0
+                              : Math.min(100, Math.max(3, s.pctRefrendos))
+                          }%`,
+                        }}
+                      />
+                    </div>
+
+                    <div
+                      className={`rounded-lg px-3 py-2 text-xs font-bold font-mono-num flex items-center justify-between border ${
+                        s.refrendosMeta <= 0
+                          ? 'bg-[#FAF8FC] border-[#EAE3F5] text-[#6E5F87]'
+                          : diffMeta >= 0
+                            ? 'bg-[#ECFDF5] border-[#BBF7D0] text-[#15803D]'
+                            : 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
+                      }`}
+                    >
+                      <span>
+                        {s.refrendosMeta <= 0
+                          ? 'Sin meta mensual configurada'
+                          : diffMeta >= 0
+                            ? `Se pasó por +${formatMXN(diffMeta, 2)}`
+                            : `Faltan ${formatMXN(Math.abs(diffMeta), 2)}`}
+                      </span>
+                      {s.refrendosMeta > 0 && (
+                        <span className="text-[11px] font-semibold">
+                          {diffMeta >= 0 ? 'Meta cumplida' : 'Por alcanzar'}
+                        </span>
+                      )}
+                    </div>
+
+                    {isCreador && (
+                      <div className="pt-1 border-t border-[#EFE9F8] space-y-1.5">
+                        <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            aria-label={`Monto de refrendos para ${s.sucursal.nombre}`}
+                            value={quickInput}
+                            onChange={(e) =>
+                              setQuickRefrendoInputs((prev) => ({
+                                ...prev,
+                                [s.sucursal.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="Ej. $1,808,484.55"
+                            className="flex-1 min-w-[140px] px-2.5 py-1.5 rounded-lg border border-[#E6DDF5] bg-white text-xs font-mono-num text-[#1F172B] focus:outline-none focus:border-[#7C3AED]"
+                          />
+                          <button
+                            type="button"
+                            disabled={isQuickBusy || !quickInput.trim()}
+                            onClick={() =>
+                              void handleQuickRefrendoAction(
+                                s.sucursal,
+                                'sumar'
+                              )
+                            }
+                            className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[#F3ECFC] hover:bg-[#E7DAFA] text-[#5B21B6] disabled:opacity-45 whitespace-nowrap"
+                          >
+                            + Sumar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isQuickBusy || !quickInput.trim()}
+                            onClick={() =>
+                              void handleQuickRefrendoAction(
+                                s.sucursal,
+                                'fijar'
+                              )
+                            }
+                            className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[#7C3AED] hover:bg-[#6D28D9] text-white disabled:opacity-45 whitespace-nowrap"
+                          >
+                            {isQuickBusy ? 'Guardando...' : 'Fijar total'}
+                          </button>
+                        </div>
+                        {quickInput.trim() && (
+                          <p className="text-[10px] font-mono-num text-[#6E5F87]">
+                            Monto limpio:{' '}
+                            <strong className="text-[#5B21B6]">
+                              {formatMXN(parsedQuick, 2)}
+                            </strong>
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </section>
 
@@ -1071,7 +1471,6 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                   <tr className="border-b border-[#F1ECF9] bg-[#FAF8FC] text-[12px] font-semibold text-[#6E5F87]">
                     <th className="py-3 px-4">Fecha / Sucursal</th>
                     <th className="py-3 px-4">Concepto</th>
-                    <th className="py-3 px-4 text-right">Cantidad</th>
                     <th className="py-3 px-4 text-right">Monto ($)</th>
                     {isCreador && (
                       <th className="py-3 px-4 text-right">Acciones</th>
@@ -1093,14 +1492,11 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                         </td>
                         <td className="py-3 px-4">
                           <div className="font-medium text-[#1F172B]">
-                            {r.concepto}
+                            {r.concepto || 'Captura de refrendos ($)'}
                           </div>
                           <div className="text-xs text-[#8B7CA5]">
                             {r.notas || r.categoria}
                           </div>
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono-num font-semibold text-[#5B21B6]">
-                          {r.cantidad_refrendos}
                         </td>
                         <td className="py-3 px-4 text-right font-mono-num font-bold text-[#1F172B]">
                           {formatMXN(r.monto_real, 2)}
@@ -1200,7 +1596,7 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                     <td className="py-3 px-4 text-right font-mono-num text-xs text-[#6E5F87]">
                       {r.tipo === 'Gasto'
                         ? `Techo ${formatCurrencyClean(r.presupuesto_limite)}`
-                        : `${r.cantidad_refrendos}/${formatCurrencyClean(r.meta_refrendos)}`}
+                        : `Meta ${formatMXN(r.meta_refrendos, 2)}`}
                     </td>
                     <td className="py-3 px-4">
                       {r.evidencia_url ? (
@@ -1361,13 +1757,80 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                 )}
               </div>
 
+              {isCreador && form.tipo === 'Refrendo' && !editingRegistro && (
+                <div className="rounded-xl border border-[#EAE3F5] bg-[#FAF8FC] p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-[#5B21B6]">
+                      Modo de captura para {(form.fecha || todayStr).slice(0, 7)}
+                    </span>
+                    <div className="flex items-center gap-1 p-0.5 bg-white border border-[#E6DDF5] rounded-lg">
+                      <button
+                        type="button"
+                        onClick={() => setRefrendoModalMode('sumar')}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold ${
+                          refrendoModalMode === 'sumar'
+                            ? 'bg-[#7C3AED] text-white'
+                            : 'text-[#6E5F87]'
+                        }`}
+                      >
+                        Sumar monto (+ $)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRefrendoModalMode('fijar')}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold ${
+                          refrendoModalMode === 'fijar'
+                            ? 'bg-[#7C3AED] text-white'
+                            : 'text-[#6E5F87]'
+                        }`}
+                      >
+                        Fijar total del mes ($)
+                      </button>
+                    </div>
+                  </div>
+                  {(() => {
+                    const mKey = (form.fecha || todayStr).slice(0, 7);
+                    const targetSuc = sucursales.find(
+                      (s) => s.id === form.sucursal_id
+                    );
+                    const accum = roundMoney2(
+                      registros
+                        .filter(
+                          (r) =>
+                            r.tipo === 'Refrendo' &&
+                            (r.fecha || '').startsWith(mKey) &&
+                            (targetSuc
+                              ? matchesSucursalRecord(r, targetSuc)
+                              : r.sucursal_id === form.sucursal_id)
+                        )
+                        .reduce((acc, r) => acc + (Number(r.monto_real) || 0), 0)
+                    );
+                    const metaVal = roundMoney2(
+                      metas?.find((m) => m.sucursal_id === form.sucursal_id)
+                        ?.meta_refrendos_mensual ??
+                        targetSuc?.meta_refrendos_mensual ??
+                        0
+                    );
+                    return (
+                      <div className="flex items-center justify-between text-[11px] font-mono-num text-[#55476E]">
+                        <span>
+                          Acumulado actual: <strong>{formatMXN(accum, 2)}</strong>
+                        </span>
+                        <span>
+                          Meta del mes: <strong>{formatMXN(metaVal, 2)}</strong>
+                        </span>
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-medium text-[#55476E] mb-1">
-                  Concepto *
+                  Concepto (opcional)
                 </label>
                 <input
                   type="text"
-                  required
                   value={form.concepto}
                   onChange={(e) =>
                     setForm({ ...form, concepto: e.target.value })
@@ -1375,62 +1838,56 @@ export const GastosRefrendosView: React.FC<GastosRefrendosViewProps> = ({
                   placeholder={
                     form.tipo === 'Gasto'
                       ? 'Ej. Compra de papelería y tóner'
-                      : 'Ej. Corte de refrendos vespertino'
+                      : 'Ej. Corte / ajuste mensual de refrendos'
                   }
                   className="w-full px-3 py-2 rounded-xl border border-[#E6DDF5] text-sm"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className={form.tipo === 'Refrendo' ? 'sm:col-span-2' : ''}>
                   <label className="block text-xs font-medium text-[#55476E] mb-1">
-                    Monto real ($)
+                    {form.tipo === 'Refrendo' &&
+                    isCreador &&
+                    refrendoModalMode === 'fijar' &&
+                    !editingRegistro
+                      ? 'Nuevo total acumulado del mes ($)'
+                      : 'Monto real ($)'}
                   </label>
                   <input
-                    type="number"
-                    min="0"
-                    step="0.01"
+                    type="text"
+                    inputMode="decimal"
                     required
-                    placeholder="Ej. 1808484.55"
+                    placeholder="Ej. $1,808,484.55"
                     value={form.monto_real}
                     onChange={(e) =>
                       setForm({ ...form, monto_real: e.target.value })
                     }
                     className="w-full px-3 py-2 rounded-xl border border-[#E6DDF5] text-sm font-mono-num"
                   />
+                  {form.monto_real.trim() && (
+                    <p className="text-[11px] font-mono-num text-[#6E5F87] mt-1">
+                      Monto a guardar en Supabase:{' '}
+                      <strong className="text-[#5B21B6]">
+                        {formatMXN(parseMoneyInput(form.monto_real), 2)}
+                      </strong>
+                    </p>
+                  )}
                 </div>
 
-                {form.tipo === 'Gasto' ? (
+                {form.tipo === 'Gasto' && (
                   <div>
                     <label className="block text-xs font-medium text-[#55476E] mb-1">
                       Techo máximo autorizado ($)
                     </label>
                     <input
-                      type="number"
-                      min="0"
-                      step="0.01"
+                      type="text"
+                      inputMode="decimal"
                       required
-                      placeholder="Ej. 294878.63"
+                      placeholder="Ej. $294,878.63"
                       value={form.presupuesto_limite}
                       onChange={(e) =>
                         setForm({ ...form, presupuesto_limite: e.target.value })
-                      }
-                      className="w-full px-3 py-2 rounded-xl border border-[#E6DDF5] text-sm font-mono-num"
-                    />
-                  </div>
-                ) : (
-                  <div>
-                    <label className="block text-xs font-medium text-[#55476E] mb-1">
-                      Cantidad de refrendos
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="1"
-                      required
-                      value={form.cantidad_refrendos}
-                      onChange={(e) =>
-                        setForm({ ...form, cantidad_refrendos: e.target.value })
                       }
                       className="w-full px-3 py-2 rounded-xl border border-[#E6DDF5] text-sm font-mono-num"
                     />

@@ -2847,13 +2847,37 @@ function normalizeGastoFromDb(
   const rawSucNombre = String(
     row.sucursal_nombre ?? row.sucursal ?? ''
   ).trim();
-  const matchedSuc =
-    sucursales.find((s) => s.id === rawSucId) ||
-    sucursales.find(
-      (s) => s.nombre.toLowerCase() === rawSucNombre.toLowerCase()
-    );
+  const matchedSuc = sucursales.find((s) =>
+    matchesSucursalRecord(
+      {
+        sucursal_id: rawSucId,
+        sucursal_nombre: rawSucNombre,
+        sucursal: rawSucNombre,
+      },
+      s
+    )
+  );
 
   const safeSucNombre = rawSucNombre || matchedSuc?.nombre || 'Sucursal';
+  const rawTipo = String(row.tipo ?? '').trim().toLowerCase();
+  const tipo: GastoYRefrendo['tipo'] =
+    rawTipo === 'refrendo' ? 'Refrendo' : 'Gasto';
+
+  const rawMonto =
+    row.monto_corregido !== null && row.monto_corregido !== undefined
+      ? row.monto_corregido
+      : row.monto_real !== null && row.monto_real !== undefined
+        ? row.monto_real
+        : (row.monto ?? 0);
+
+  const rawConcepto =
+    row.concepto ?? row.concepto_o_cliente ?? '';
+  const rawEvidencia =
+    typeof row.evidencia_url === 'string' && row.evidencia_url.trim()
+      ? row.evidencia_url.trim()
+      : typeof row.url_comprobante === 'string' && row.url_comprobante.trim()
+        ? row.url_comprobante.trim()
+        : null;
 
   return {
     id: String(
@@ -2869,10 +2893,10 @@ function normalizeGastoFromDb(
           ? row.responsable
           : undefined,
     cajera_id: typeof row.cajera_id === 'string' ? row.cajera_id : undefined,
-    tipo: row.tipo === 'Refrendo' ? 'Refrendo' : 'Gasto',
+    tipo,
     categoria: String(row.categoria ?? 'Operación de Sucursal'),
-    concepto: String(row.concepto ?? ''),
-    monto_real: roundMoney2(row.monto_real ?? 0),
+    concepto: String(rawConcepto ?? ''),
+    monto_real: roundMoney2(rawMonto),
     presupuesto_limite: roundMoney2(row.presupuesto_limite ?? 0),
     cantidad_refrendos: Number(row.cantidad_refrendos ?? 0) || 0,
     meta_refrendos: roundMoney2(row.meta_refrendos ?? 0),
@@ -2882,8 +2906,7 @@ function normalizeGastoFromDb(
     responsable: String(
       row.responsable ?? row.cajera_nombre ?? matchedSuc?.responsable_caja ?? ''
     ),
-    evidencia_url:
-      typeof row.evidencia_url === 'string' ? row.evidencia_url : null,
+    evidencia_url: rawEvidencia,
     notas: typeof row.notas === 'string' ? row.notas : '',
   };
 }
@@ -2893,6 +2916,15 @@ function mergeGastoDbRowWithInput(
   dbRow: Record<string, unknown>
 ): GastoYRefrendo {
   const normalizedDb = normalizeGastoFromDb(dbRow);
+  const hasMonto =
+    dbRow.monto_corregido !== undefined ||
+    dbRow.monto_real !== undefined ||
+    dbRow.monto !== undefined;
+  const hasConcepto =
+    dbRow.concepto !== undefined || dbRow.concepto_o_cliente !== undefined;
+  const hasEvidencia =
+    dbRow.evidencia_url !== undefined || dbRow.url_comprobante !== undefined;
+
   return {
     ...orig,
     id:
@@ -2917,6 +2949,16 @@ function mergeGastoDbRowWithInput(
         : orig.cajera_nombre,
     cajera_id:
       dbRow.cajera_id !== undefined ? normalizedDb.cajera_id : orig.cajera_id,
+    tipo: dbRow.tipo !== undefined ? normalizedDb.tipo : orig.tipo,
+    concepto:
+      hasConcepto && normalizedDb.concepto
+        ? normalizedDb.concepto
+        : orig.concepto,
+    monto_real: hasMonto ? normalizedDb.monto_real : orig.monto_real,
+    fecha: dbRow.fecha !== undefined ? normalizedDb.fecha : orig.fecha,
+    evidencia_url: hasEvidencia
+      ? normalizedDb.evidencia_url
+      : orig.evidencia_url,
   };
 }
 
@@ -2982,6 +3024,7 @@ function buildGastoPayload(registro: GastoYRefrendo): Record<string, unknown> {
     registro.responsable ||
     ''
   ).trim();
+  const safeMonto = roundMoney2(registro.monto_real);
 
   const isTempId = registro.id.startsWith('gr-');
   const candidateValues: Record<string, unknown> = {
@@ -2994,13 +3037,17 @@ function buildGastoPayload(registro: GastoYRefrendo): Record<string, unknown> {
     tipo: registro.tipo,
     categoria: registro.categoria,
     concepto: registro.concepto,
-    monto_real: roundMoney2(registro.monto_real),
+    concepto_o_cliente: registro.concepto,
+    monto_real: safeMonto,
+    monto: safeMonto,
+    monto_corregido: safeMonto,
     presupuesto_limite: roundMoney2(registro.presupuesto_limite),
     cantidad_refrendos: Number(registro.cantidad_refrendos) || 0,
     meta_refrendos: roundMoney2(registro.meta_refrendos),
     fecha: registro.fecha || getTodayLocalYYYYMMDD(),
     responsable: registro.responsable || safeCajeraNombre,
     evidencia_url: registro.evidencia_url ?? null,
+    url_comprobante: registro.evidencia_url ?? null,
     notas: registro.notas ?? '',
   };
 

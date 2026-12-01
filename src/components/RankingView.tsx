@@ -43,10 +43,12 @@ import {
   extractHoraEnvioFromEvidenciaUrl,
   formatCurrencyClean,
   formatHora12h,
+  formatMXN,
   formatPercent,
   getDiaSemanaFromDate,
   getMexicoNowParts,
   getTodayLocalYYYYMMDD,
+  matchesSucursalRecord,
   normalizeHHMM,
   parseMoneyInput,
   resolveDailyTasksForBranch,
@@ -714,19 +716,17 @@ export const RankingView: React.FC<RankingViewProps> = ({
           targetSection: 'llamadas',
         });
       }
-      if (item.pctRefrendos < 50) {
+      if (item.pctRefrendos < 50 && item.refrendosMeta > 0) {
+        const faltante = roundMoney2(Math.max(0, item.refrendosMeta - item.montoRefrendos));
         alerts.push({
           id: `alert-ref-${item.sucursal.id}`,
           sucursalId: item.sucursal.id,
           sucursalNombre: item.sucursal.nombre,
           cajera: item.sucursal.responsable_caja,
           tipo: 'Rezago en refrendos',
-          detalle:
-            item.refrendosMeta >= 500
-              ? `${formatCurrencyClean(item.montoRefrendos)}/${formatCurrencyClean(item.refrendosMeta)} (${formatPercent(item.pctRefrendos, 0)} de meta)`
-              : `${item.refrendosRealizados}/${item.refrendosMeta} (${formatPercent(item.pctRefrendos, 0)} de meta)`,
+          detalle: `${formatMXN(item.montoRefrendos, 2)} / ${formatMXN(item.refrendosMeta, 2)} (${formatPercent(item.pctRefrendos, 0)}) · Faltan ${formatMXN(faltante, 2)}`,
           severity: 'warn',
-          targetSection: 'gastos',
+          targetSection: 'refrendos',
         });
       }
     }
@@ -749,7 +749,10 @@ export const RankingView: React.FC<RankingViewProps> = ({
           return a.pctUsoPresupuesto - b.pctUsoPresupuesto;
         }
         case 'refrendos':
-          return b.pctRefrendos - a.pctRefrendos;
+          if (Math.abs(b.pctRefrendos - a.pctRefrendos) > 0.001) {
+            return b.pctRefrendos - a.pctRefrendos;
+          }
+          return b.montoRefrendos - a.montoRefrendos;
         case 'llamadas':
           return b.pctLlamadas - a.pctLlamadas;
         case 'consolidado':
@@ -802,16 +805,20 @@ export const RankingView: React.FC<RankingViewProps> = ({
               ? 'warn'
               : 'good',
         };
-      case 'refrendos':
+      case 'refrendos': {
+        const diff = roundMoney2(s.montoRefrendos - s.refrendosMeta);
         return {
           pct: Math.min(100, s.pctRefrendos),
-          display:
-            s.refrendosMeta >= 500
-              ? `${formatCurrencyClean(s.montoRefrendos)} / ${formatCurrencyClean(s.refrendosMeta)} (${s.refrendosRealizados} op.)`
-              : `${s.refrendosRealizados}/${s.refrendosMeta} · ${formatCurrencyClean(s.montoRefrendos)}`,
-          status: s.pctRefrendos >= 100 ? 'Meta alcanzada' : 'No llegó a meta',
-          tone: s.pctRefrendos >= 100 ? 'good' : 'warn',
+          display: `${formatMXN(s.montoRefrendos, 2)} / ${formatMXN(s.refrendosMeta, 2)} (${formatPercent(s.pctRefrendos, 1)})`,
+          status:
+            s.refrendosMeta > 0
+              ? diff >= 0
+                ? `Se pasó por +${formatMXN(diff, 2)}`
+                : `Faltan ${formatMXN(Math.abs(diff), 2)}`
+              : 'Sin meta',
+          tone: diff >= 0 && s.refrendosMeta > 0 ? 'good' : 'warn',
         };
+      }
       case 'llamadas':
         return {
           pct: s.pctLlamadas,
@@ -1140,29 +1147,27 @@ export const RankingView: React.FC<RankingViewProps> = ({
             Refrendos acumulados
           </p>
           <div className="mt-2 flex items-baseline justify-between gap-2">
-            {totals.hasMonetaryRefrendoMeta ? (
-              <>
-                <span className="font-display text-xl sm:text-2xl font-bold text-[#1F172B] tabular-nums truncate">
-                  {formatCurrencyClean(totals.montoRefrendos)}
-                </span>
-                <span className="font-mono-num text-xs font-medium text-[#6D28D9] shrink-0">
-                  Meta {formatCurrencyClean(totals.metaRefrendos)}
-                </span>
-              </>
-            ) : (
-              <>
-                <span className="font-display text-2xl font-bold text-[#1F172B] tabular-nums">
-                  {totals.totalRefrendos}
-                  <span className="text-sm font-normal text-[#8B7CA5]">
-                    /{totals.metaRefrendos}
-                  </span>
-                </span>
-                <span className="font-mono-num text-xs font-medium text-[#6D28D9]">
-                  {formatCurrencyClean(totals.montoRefrendos)}
-                </span>
-              </>
-            )}
+            <span className="font-display text-xl sm:text-2xl font-bold text-[#1F172B] tabular-nums truncate">
+              {formatMXN(totals.montoRefrendos, 2)}
+            </span>
+            <span className="font-mono-num text-xs font-medium text-[#6D28D9] shrink-0">
+              Meta {formatMXN(totals.metaRefrendos, 2)}
+            </span>
           </div>
+          {totals.metaRefrendos > 0 && (() => {
+            const diffTotal = roundMoney2(totals.montoRefrendos - totals.metaRefrendos);
+            return (
+              <p
+                className={`mt-1 text-[11px] font-mono-num font-semibold ${
+                  diffTotal >= 0 ? 'text-[#15803D]' : 'text-[#B45309]'
+                }`}
+              >
+                {diffTotal >= 0
+                  ? `Se pasó por +${formatMXN(diffTotal, 2)}`
+                  : `Faltan ${formatMXN(Math.abs(diffTotal), 2)}`}
+              </p>
+            );
+          })()}
         </div>
 
         <div className="bg-white rounded-2xl border border-[#EAE3F5] p-5">
@@ -2038,24 +2043,34 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     </td>
 
                     <td className="py-3.5 px-4 text-right tabular-nums">
-                      <div className="font-mono-num font-medium text-[#1F172B]">
-                        {item.refrendosMeta >= 500
-                          ? `${formatCurrencyClean(item.montoRefrendos)} / ${formatCurrencyClean(item.refrendosMeta)}`
-                          : `${item.refrendosRealizados}/${item.refrendosMeta}`}
-                      </div>
-                      <div
-                        className={`text-xs ${
-                          item.pctRefrendos >= 100
-                            ? 'text-[#15803D] font-medium'
-                            : item.pctRefrendos >= 75
-                              ? 'text-[#6D28D9]'
-                              : 'text-[#B45309]'
-                        }`}
-                      >
-                        {item.pctRefrendos >= 100
-                          ? 'Meta superada'
-                          : `${formatPercent(item.pctRefrendos, 0)} de meta`}
-                      </div>
+                      {(() => {
+                        const diff = roundMoney2(
+                          item.montoRefrendos - item.refrendosMeta
+                        );
+                        return (
+                          <>
+                            <div className="font-mono-num font-medium text-[#1F172B]">
+                              {formatMXN(item.montoRefrendos, 2)} /{' '}
+                              {formatMXN(item.refrendosMeta, 2)}
+                            </div>
+                            <div
+                              className={`text-xs font-medium ${
+                                diff >= 0 && item.refrendosMeta > 0
+                                  ? 'text-[#15803D]'
+                                  : 'text-[#B45309]'
+                              }`}
+                            >
+                              {item.refrendosMeta > 0
+                                ? `${formatPercent(item.pctRefrendos, 1)} · ${
+                                    diff >= 0
+                                      ? `Se pasó por +${formatMXN(diff, 2)}`
+                                      : `Faltan ${formatMXN(Math.abs(diff), 2)}`
+                                  }`
+                                : 'Sin meta configurada'}
+                            </div>
+                          </>
+                        );
+                      })()}
                     </td>
 
                     <td className="py-3.5 px-4 text-right tabular-nums">
@@ -2186,7 +2201,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
 
         const branchMovements = gastosYRefrendos
           .filter((r) => {
-            if (r.sucursal_id !== branchObj.id) return false;
+            if (!matchesSucursalRecord(r, branchObj)) return false;
             if (fechaDesde && (r.fecha || '') < fechaDesde) return false;
             if (fechaHasta && (r.fecha || '') > fechaHasta) return false;
             return true;
@@ -2325,13 +2340,18 @@ export const RankingView: React.FC<RankingViewProps> = ({
 
         const handleSaveMovementRecord = async (e: React.FormEvent) => {
           e.preventDefault();
-          if (!adjustRecordForm.concepto.trim()) return;
+          if (!adjustRecordForm.monto_real.trim()) return;
           setSavingAdjust(true);
           setAdjustFeedback(null);
           try {
             const existingRec = adjustRecordForm.editingId
               ? branchMovements.find((r) => r.id === adjustRecordForm.editingId)
               : undefined;
+            const resolvedConcepto =
+              adjustRecordForm.concepto.trim() ||
+              (adjustRecordForm.tipo === 'Refrendo'
+                ? 'Captura de refrendos ($)'
+                : 'Registro de gasto');
             const payloadRec: GastoYRefrendo = {
               ...(existingRec || {
                 id: `gr-${Date.now()}`,
@@ -2344,7 +2364,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 evidencia_url: null,
               }),
               tipo: adjustRecordForm.tipo,
-              concepto: adjustRecordForm.concepto.trim(),
+              concepto: resolvedConcepto,
               monto_real: parseMoneyInput(adjustRecordForm.monto_real),
               presupuesto_limite:
                 adjustRecordForm.tipo === 'Gasto'
@@ -2558,12 +2578,11 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
                         <label className="block text-xs font-medium text-[#55476E] mb-1">
-                          Meta refrendos/mes ($ o cantidad)
+                          Meta refrendos del mes ($)
                         </label>
                         <input
-                          type="number"
-                          min="0"
-                          step="0.01"
+                          type="text"
+                          inputMode="decimal"
                           value={adjustMetaForm.meta_refrendos_mensual}
                           onChange={(e) =>
                             setAdjustMetaForm({
@@ -2571,7 +2590,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
                               meta_refrendos_mensual: e.target.value,
                             })
                           }
-                          placeholder="Ej. 1808484.55"
+                          placeholder="Ej. $1,808,484.55"
                           className="w-full px-3 py-2 rounded-xl border border-[#E6DDF5] text-sm font-mono-num"
                         />
                       </div>
@@ -2580,9 +2599,8 @@ export const RankingView: React.FC<RankingViewProps> = ({
                           Techo máximo de gasto ($)
                         </label>
                         <input
-                          type="number"
-                          min="0"
-                          step="0.01"
+                          type="text"
+                          inputMode="decimal"
                           value={adjustMetaForm.techo_gasto_mensual}
                           onChange={(e) =>
                             setAdjustMetaForm({
@@ -2590,7 +2608,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
                               techo_gasto_mensual: e.target.value,
                             })
                           }
-                          placeholder="Ej. 294878.63"
+                          placeholder="Ej. $294,878.63"
                           className="w-full px-3 py-2 rounded-xl border border-[#E6DDF5] text-sm font-mono-num"
                         />
                       </div>
@@ -2661,14 +2679,13 @@ export const RankingView: React.FC<RankingViewProps> = ({
                         </div>
                         <div className="flex items-center gap-2">
                           <input
-                            type="number"
-                            step="0.01"
-                            min="0"
+                            type="text"
+                            inputMode="decimal"
                             value={targetAccumRefrendos}
                             onChange={(e) =>
                               setTargetAccumRefrendos(e.target.value)
                             }
-                            placeholder="Ej. 1808484.55"
+                            placeholder="Ej. $1,808,484.55"
                             className="flex-1 px-2.5 py-1.5 rounded-lg border border-[#E6DDF5] bg-white text-xs font-mono-num"
                           />
                           <button
@@ -2698,14 +2715,13 @@ export const RankingView: React.FC<RankingViewProps> = ({
                         </div>
                         <div className="flex items-center gap-2">
                           <input
-                            type="number"
-                            step="0.01"
-                            min="0"
+                            type="text"
+                            inputMode="decimal"
                             value={targetAccumGastos}
                             onChange={(e) =>
                               setTargetAccumGastos(e.target.value)
                             }
-                            placeholder="Ej. 294878.63"
+                            placeholder="Ej. $294,878.63"
                             className="flex-1 px-2.5 py-1.5 rounded-lg border border-[#E6DDF5] bg-white text-xs font-mono-num"
                           />
                           <button
@@ -2782,10 +2798,10 @@ export const RankingView: React.FC<RankingViewProps> = ({
                           className="px-2.5 py-1.5 rounded-lg border border-[#E6DDF5] text-xs font-mono-num"
                         />
                         <input
-                          type="number"
-                          step="0.01"
+                          type="text"
+                          inputMode="decimal"
                           required
-                          placeholder="Monto ($)"
+                          placeholder="Monto ($ ej. 1,500.50)"
                           value={adjustRecordForm.monto_real}
                           onChange={(e) =>
                             setAdjustRecordForm({
@@ -2797,8 +2813,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
                         />
                         <input
                           type="text"
-                          required
-                          placeholder="Concepto *"
+                          placeholder="Concepto (opcional)"
                           value={adjustRecordForm.concepto}
                           onChange={(e) =>
                             setAdjustRecordForm({

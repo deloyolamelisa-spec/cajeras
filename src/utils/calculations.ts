@@ -1297,7 +1297,7 @@ export function computeBranchSummaries(
     );
     const pctRefrendos =
       refrendosMeta > 0
-        ? refrendosMeta >= 500
+        ? refrendosMeta >= 500 || montoRefrendos > 0 || refrendosRealizados === 0
           ? (montoRefrendos / refrendosMeta) * 100
           : (refrendosRealizados / refrendosMeta) * 100
         : 0;
