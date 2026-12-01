@@ -46,9 +46,13 @@ import {
   formatMXN,
   formatPercent,
   getDiaSemanaFromDate,
+  getLlamadaLocalDate,
   getMexicoNowParts,
+  getMonthDateBounds,
   getTodayLocalYYYYMMDD,
+  isLlamadaRealizadaRecord,
   matchesSucursalRecord,
+  MEXICO_TIMEZONE,
   normalizeHHMM,
   parseMoneyInput,
   resolveDailyTasksForBranch,
@@ -165,6 +169,22 @@ export const RankingView: React.FC<RankingViewProps> = ({
   const [fechaDesde, setFechaDesde] = useState<string>('');
   const [fechaHasta, setFechaHasta] = useState<string>('');
   const [callsPeriodMode, setCallsPeriodMode] = useState<'dia' | 'mes'>('dia');
+  const [compDate, setCompDate] = useState<string>(() =>
+    getTodayLocalYYYYMMDD()
+  );
+  const [compMonth, setCompMonth] = useState<string>(() =>
+    getTodayLocalYYYYMMDD().slice(0, 7)
+  );
+  const [compUseCustomRange, setCompUseCustomRange] = useState<boolean>(false);
+  const [compRangeDesde, setCompRangeDesde] = useState<string>(
+    () => `${getTodayLocalYYYYMMDD().slice(0, 7)}-01`
+  );
+  const [compRangeHasta, setCompRangeHasta] = useState<string>(() =>
+    getTodayLocalYYYYMMDD()
+  );
+  const [expandedRankingBranchId, setExpandedRankingBranchId] = useState<
+    string | null
+  >(null);
   const [validacionFecha, setValidacionFecha] = useState<string>(() =>
     getTodayLocalYYYYMMDD()
   );
@@ -742,10 +762,13 @@ export const RankingView: React.FC<RankingViewProps> = ({
     return alerts;
   }, [activeSummaries, hasDateRange]);
 
-  const sortedSummaries = useMemo(() => {
-    const copy = [...activeSummaries];
+  const sortSummariesByCriterion = (
+    list: BranchMetricSummary[],
+    activeCrit: RankingCriterion
+  ): BranchMetricSummary[] => {
+    const copy = [...list];
     copy.sort((a, b) => {
-      switch (criterion) {
+      switch (activeCrit) {
         case 'actividades':
           return b.pctActividades - a.pctActividades;
         case 'gastos': {
@@ -775,16 +798,270 @@ export const RankingView: React.FC<RankingViewProps> = ({
       }
     });
     return copy;
-  }, [activeSummaries, criterion]);
+  };
 
-  const getChartValue = (s: BranchMetricSummary) => {
+  const sortedSummaries = useMemo(
+    () => sortSummariesByCriterion(activeSummaries, criterion),
+    [activeSummaries, criterion]
+  );
+
+  const comparativaPeriod = useMemo(() => {
+    if (callsPeriodMode === 'dia') {
+      const exactDay = compDate || todayStr;
+      return {
+        mode: 'dia' as const,
+        start: exactDay,
+        end: exactDay,
+        isSingleDay: true,
+        monthPrefix: undefined as string | undefined,
+        subtitle: `Mostrando acumulado real del día ${exactDay}`,
+      };
+    }
+
+    if (compUseCustomRange) {
+      const rawA = (compRangeDesde || compRangeHasta || `${compMonth || todayStr.slice(0, 7)}-01`).trim();
+      const rawB = (compRangeHasta || compRangeDesde || todayStr).trim();
+      const start = rawA <= rawB ? rawA : rawB;
+      const end = rawA <= rawB ? rawB : rawA;
+      return {
+        mode: 'mes' as const,
+        start,
+        end,
+        isSingleDay: start === end,
+        monthPrefix: undefined as string | undefined,
+        subtitle: `Mostrando acumulado real del ${start} al ${end}`,
+      };
+    }
+
+    const ym = compMonth || todayStr.slice(0, 7);
+    const bounds = getMonthDateBounds(ym);
+    return {
+      mode: 'mes' as const,
+      start: bounds.start,
+      end: bounds.end,
+      isSingleDay: false,
+      monthPrefix: ym,
+      subtitle: `Mostrando acumulado real del ${bounds.start} al ${bounds.end}`,
+    };
+  }, [
+    callsPeriodMode,
+    compDate,
+    compMonth,
+    compUseCustomRange,
+    compRangeDesde,
+    compRangeHasta,
+    todayStr,
+  ]);
+
+  const comparativaSummaries = useMemo(() => {
+    const sourceList =
+      sucursales.length > 0
+        ? computeBranchSummaries(
+            sucursales,
+            llamadas,
+            actividades,
+            gastosYRefrendos,
+            horarios,
+            comparativaPeriod.isSingleDay
+              ? getDiaSemanaFromDate(comparativaPeriod.start)
+              : diaActivo,
+            metas,
+            tareasCatalogo,
+            {
+              monthPrefix: comparativaPeriod.monthPrefix,
+              cajeraNombre: filterCajera,
+              fechaDesde: comparativaPeriod.start,
+              fechaHasta: comparativaPeriod.end,
+              callsPeriodMode: comparativaPeriod.mode,
+            }
+          )
+        : activeSummaries;
+
+    if (selectedSucursalId !== 'todas') {
+      return sourceList.filter((s) => s.sucursal.id === selectedSucursalId);
+    }
+    return sourceList;
+  }, [
+    sucursales,
+    llamadas,
+    actividades,
+    gastosYRefrendos,
+    horarios,
+    comparativaPeriod,
+    diaActivo,
+    metas,
+    tareasCatalogo,
+    filterCajera,
+    selectedSucursalId,
+    activeSummaries,
+  ]);
+
+  const sortedComparativaSummaries = useMemo(
+    () => sortSummariesByCriterion(comparativaSummaries, criterion),
+    [comparativaSummaries, criterion]
+  );
+
+  const expandedRankingBreakdown = useMemo(() => {
+    if (!expandedRankingBranchId) return null;
+    const summaryItem = comparativaSummaries.find(
+      (s) => s.sucursal.id === expandedRankingBranchId
+    );
+    if (!summaryItem) return null;
+
+    const suc = summaryItem.sucursal;
+    const { start, end, isSingleDay } = comparativaPeriod;
+    const cajeraFilterLower =
+      filterCajera !== 'todas' ? filterCajera.trim().toLowerCase() : '';
+
+    type DayAuditRow = {
+      fecha: string;
+      weekdayShort: string;
+      llamadasRealizadas: number;
+      llamadasVerificadas: number;
+      actividadesCompletadas: number;
+      actividadesTotal: number;
+      gastosMonto: number;
+      gastosMovs: number;
+      refrendosMonto: number;
+      refrendosMovs: number;
+    };
+
+    const dateSet = new Set<string>();
+    if (isSingleDay) {
+      dateSet.add(start);
+    }
+
+    const callsByDate = new Map<
+      string,
+      { realizadas: number; verificadas: number }
+    >();
+    for (const l of llamadas) {
+      if (!matchesSucursalRecord(l, suc)) continue;
+      if (
+        cajeraFilterLower &&
+        l.cajera_nombre.trim().toLowerCase() !== cajeraFilterLower &&
+        suc.responsable_caja.trim().toLowerCase() !== cajeraFilterLower
+      ) {
+        continue;
+      }
+      const d = getLlamadaLocalDate(l);
+      if (!d || d < start || d > end) continue;
+      if (!isLlamadaRealizadaRecord(l)) continue;
+      dateSet.add(d);
+      const prev = callsByDate.get(d) || { realizadas: 0, verificadas: 0 };
+      prev.realizadas += 1;
+      if (l.estatus_auditoria === 'Verificada') prev.verificadas += 1;
+      callsByDate.set(d, prev);
+    }
+
+    const gastosByDate = new Map<string, { monto: number; movs: number }>();
+    const refrendosByDate = new Map<string, { monto: number; movs: number }>();
+    for (const g of gastosYRefrendos) {
+      if (!matchesSucursalRecord(g, suc)) continue;
+      if (
+        cajeraFilterLower &&
+        g.responsable.trim().toLowerCase() !== cajeraFilterLower &&
+        suc.responsable_caja.trim().toLowerCase() !== cajeraFilterLower
+      ) {
+        continue;
+      }
+      const d = (g.fecha || '').slice(0, 10);
+      if (!d || d < start || d > end) continue;
+      dateSet.add(d);
+      if (g.tipo === 'Gasto') {
+        const prev = gastosByDate.get(d) || { monto: 0, movs: 0 };
+        prev.monto = roundMoney2(prev.monto + (Number(g.monto_real) || 0));
+        prev.movs += 1;
+        gastosByDate.set(d, prev);
+      } else if (g.tipo === 'Refrendo') {
+        const prev = refrendosByDate.get(d) || { monto: 0, movs: 0 };
+        prev.monto = roundMoney2(prev.monto + (Number(g.monto_real) || 0));
+        prev.movs += 1;
+        refrendosByDate.set(d, prev);
+      }
+    }
+
+    for (const a of actividades) {
+      if (!matchesSucursalRecord(a, suc)) continue;
+      const d = (a.fecha || '').slice(0, 10);
+      if (!d || d < start || d > end || d > todayStr) continue;
+      if (a.estatus === 'Completada' || a.estatus === 'Observada' || Boolean(a.evidencia_url)) {
+        dateSet.add(d);
+      }
+    }
+
+    const sortedDates = Array.from(dateSet).sort((a, b) => a.localeCompare(b));
+    const rows: DayAuditRow[] = sortedDates.map((d) => {
+      const [yy, mm, dd] = d.split('-').map(Number);
+      const weekdayShort = new Date(
+        Date.UTC(yy || 2026, (mm || 1) - 1, dd || 1, 12, 0, 0)
+      )
+        .toLocaleDateString('es-MX', {
+          timeZone: MEXICO_TIMEZONE,
+          weekday: 'short',
+        })
+        .replace('.', '');
+      const resolvedActs =
+        d <= todayStr
+          ? resolveDailyTasksForBranch(
+              suc,
+              tareasCatalogo,
+              actividades,
+              getDiaSemanaFromDate(d),
+              d
+            )
+          : [];
+      const actComp = resolvedActs.filter((a) => a.estatus === 'Completada').length;
+      const callInfo = callsByDate.get(d) || { realizadas: 0, verificadas: 0 };
+      const gastoInfo = gastosByDate.get(d) || { monto: 0, movs: 0 };
+      const refInfo = refrendosByDate.get(d) || { monto: 0, movs: 0 };
+      return {
+        fecha: d,
+        weekdayShort,
+        llamadasRealizadas: callInfo.realizadas,
+        llamadasVerificadas: callInfo.verificadas,
+        actividadesCompletadas: actComp,
+        actividadesTotal: resolvedActs.length,
+        gastosMonto: gastoInfo.monto,
+        gastosMovs: gastoInfo.movs,
+        refrendosMonto: refInfo.monto,
+        refrendosMovs: refInfo.movs,
+      };
+    });
+
+    return {
+      summary: summaryItem,
+      rows,
+      totalLlamadas: rows.reduce((acc, r) => acc + r.llamadasRealizadas, 0),
+      totalGastos: roundMoney2(rows.reduce((acc, r) => acc + r.gastosMonto, 0)),
+      totalRefrendos: roundMoney2(
+        rows.reduce((acc, r) => acc + r.refrendosMonto, 0)
+      ),
+    };
+  }, [
+    expandedRankingBranchId,
+    comparativaSummaries,
+    comparativaPeriod,
+    filterCajera,
+    llamadas,
+    gastosYRefrendos,
+    actividades,
+    tareasCatalogo,
+    todayStr,
+  ]);
+
+  const getChartValue = (
+    s: BranchMetricSummary,
+    periodSingleDay = comparativaPeriod.isSingleDay,
+    periodStart = comparativaPeriod.start
+  ) => {
     switch (criterion) {
       case 'actividades':
         return {
           pct: s.pctActividades,
           display:
             s.actividadesTotal > 0
-              ? `${s.actividadesCompletadas}/${s.actividadesTotal} ${hasDateRange ? 'en rango' : 'hoy'} (${formatPercent(s.pctActividades, 1)})`
+              ? `${s.actividadesCompletadas}/${s.actividadesTotal} ${periodSingleDay ? `(${periodStart})` : 'en periodo'} (${formatPercent(s.pctActividades, 1)})`
               : '0/0 (Sin asignadas)',
           status:
             s.actividadesTotal === 0
@@ -920,6 +1197,9 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 setFechaDesde('');
                 setFechaHasta('');
                 setCallsPeriodMode('mes');
+                const yr = filterAnio !== 'todos' ? filterAnio : todayStr.slice(0, 4);
+                setCompMonth(`${yr}-${nextMes}`);
+                setCompUseCustomRange(false);
               } else if (!hasDateRange) {
                 setCallsPeriodMode('dia');
               }
@@ -937,10 +1217,14 @@ export const RankingView: React.FC<RankingViewProps> = ({
             aria-label="Filtrar por año"
             value={filterAnio}
             onChange={(e) => {
-              setFilterAnio(e.target.value);
-              if (e.target.value !== 'todos') {
+              const nextYr = e.target.value;
+              setFilterAnio(nextYr);
+              if (nextYr !== 'todos') {
                 setFechaDesde('');
                 setFechaHasta('');
+                if (filterMes !== 'todos') {
+                  setCompMonth(`${nextYr}-${filterMes}`);
+                }
               }
             }}
             className="px-3 py-2 rounded-xl border border-[#E6DDF5] bg-[#FAF8FC] text-xs font-medium text-[#1F172B] focus:outline-none focus:border-[#7C3AED]"
@@ -1025,6 +1309,8 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 setFechaHasta(todayStr);
                 setFilterMes('todos');
                 setCallsPeriodMode('dia');
+                setCompDate(todayStr);
+                setCompUseCustomRange(false);
               }}
               className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition-colors ${
                 callsPeriodMode === 'dia' &&
@@ -1042,6 +1328,8 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 setFechaDesde(`${todayStr.slice(0, 7)}-01`);
                 setFechaHasta(todayStr);
                 setCallsPeriodMode('mes');
+                setCompMonth(todayStr.slice(0, 7));
+                setCompUseCustomRange(false);
               }}
               className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition-colors ${
                 callsPeriodMode === 'mes' &&
@@ -1351,7 +1639,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
 
       {/* Comparative Criterion Selector & Bar Comparison (Resumen & Por sucursal) */}
       {(panelTab === 'resumen' || panelTab === 'por_sucursal') && (
-      <section className="bg-white rounded-2xl border border-[#EAE3F5] p-5 md:p-6 space-y-5">
+      <section className="bg-white rounded-2xl border border-[#EAE3F5] p-5 md:p-6 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
             <h2 className="font-display text-base font-bold text-[#1F172B]">
@@ -1361,77 +1649,176 @@ export const RankingView: React.FC<RankingViewProps> = ({
               {criterion === 'gastos'
                 ? 'Ordenadas de mejor disciplina presupuestal (bajo techo máximo) a mayor sobrecosto.'
                 : criterion === 'actividades'
-                  ? 'Porcentaje real calculado dinámicamente: (Completadas hoy / Asignadas hoy) × 100.'
+                  ? 'Porcentaje real calculado dinámicamente sobre las actividades del periodo consultado.'
                   : criterion === 'llamadas'
                     ? callsPeriodMode === 'mes'
-                      ? 'Ranking por Mes: acumulado mensual de llamadas realizadas vs meta_llamadas_mes, ordenado de mayor a menor %.'
-                      : 'Ranking por Día: llamadas realizadas en el día vs meta_llamadas_diarias, ordenado de mayor a menor %.'
+                      ? 'Ranking por Mes: acumulado estricto de llamadas realizadas en el periodo vs meta_llamadas_mes.'
+                      : 'Ranking por Día: llamadas realizadas en la fecha exacta vs meta_llamadas_diarias.'
                     : 'Ordenadas de mayor a menor desempeño según el indicador seleccionado.'}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {criterion === 'llamadas' && (
-              <div
-                className="flex items-center gap-1 p-1 bg-[#FAF5FF] border border-[#E6DDF5] rounded-xl"
-                role="group"
-                aria-label="Periodo de ranking de llamadas"
+          <div
+            className="flex flex-wrap items-center gap-1 p-1 bg-[#F5F0FC] rounded-xl"
+            role="tablist"
+            aria-label="Criterio de ranking"
+          >
+            {CRITERIA_TABS.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={criterion === tab.id}
+                onClick={() => setCriterion(tab.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  criterion === tab.id
+                    ? 'bg-white text-[#5B21B6] shadow-xs'
+                    : 'text-[#6E5F87] hover:text-[#1F172B]'
+                }`}
               >
-                <button
-                  type="button"
-                  onClick={() => setCallsPeriodMode('dia')}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                    callsPeriodMode === 'dia'
-                      ? 'bg-[#7C3AED] text-white shadow-xs'
-                      : 'text-[#5B21B6] hover:bg-[#F3ECFC]'
-                  }`}
-                >
-                  Ranking por Día
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCallsPeriodMode('mes')}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                    callsPeriodMode === 'mes'
-                      ? 'bg-[#DB2777] text-white shadow-xs'
-                      : 'text-[#5B21B6] hover:bg-[#F3ECFC]'
-                  }`}
-                >
-                  Ranking por Mes
-                </button>
-              </div>
-            )}
-
-            <div
-              className="flex flex-wrap items-center gap-1 p-1 bg-[#F5F0FC] rounded-xl"
-              role="tablist"
-              aria-label="Criterio de ranking"
-            >
-              {CRITERIA_TABS.map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={criterion === tab.id}
-                  onClick={() => setCriterion(tab.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    criterion === tab.id
-                      ? 'bg-white text-[#5B21B6] shadow-xs'
-                      : 'text-[#6E5F87] hover:text-[#1F172B]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
+                {tab.label}
+              </button>
+            ))}
           </div>
         </div>
 
-        {/* Clean Visual Bars */}
+        {/* Strict Date / Month / Custom Range Picker inside Comparativa de sucursales */}
+        <div className="rounded-xl border border-[#EFE9F8] bg-[#FAF8FC] px-3.5 py-3 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div
+              className="flex items-center gap-1 p-1 bg-white border border-[#E6DDF5] rounded-xl"
+              role="group"
+              aria-label="Periodo de comparativa"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setCallsPeriodMode('dia');
+                  setCompUseCustomRange(false);
+                }}
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  callsPeriodMode === 'dia'
+                    ? 'bg-[#7C3AED] text-white shadow-xs'
+                    : 'text-[#5B21B6] hover:bg-[#F3ECFC]'
+                }`}
+              >
+                Ranking por Día
+              </button>
+              <button
+                type="button"
+                onClick={() => setCallsPeriodMode('mes')}
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  callsPeriodMode === 'mes'
+                    ? 'bg-[#DB2777] text-white shadow-xs'
+                    : 'text-[#5B21B6] hover:bg-[#F3ECFC]'
+                }`}
+              >
+                Ranking por Mes
+              </button>
+            </div>
+
+            {callsPeriodMode === 'dia' ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#55476E]">
+                  <span>Fecha exacta:</span>
+                  <input
+                    type="date"
+                    aria-label="Fecha exacta de comparativa"
+                    value={compDate}
+                    onChange={(e) => setCompDate(e.target.value || todayStr)}
+                    className="px-2.5 py-1.5 rounded-lg border border-[#E6DDF5] bg-white text-xs font-mono-num font-semibold text-[#1F172B] focus:outline-none focus:border-[#7C3AED]"
+                  />
+                </label>
+                {compDate !== todayStr && (
+                  <button
+                    type="button"
+                    onClick={() => setCompDate(todayStr)}
+                    className="px-2.5 py-1.5 rounded-lg border border-[#E6DDF5] bg-white hover:bg-[#F3ECFC] text-[11px] font-semibold text-[#5B21B6]"
+                  >
+                    Hoy
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                {!compUseCustomRange ? (
+                  <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#55476E]">
+                    <span>Mes y año:</span>
+                    <input
+                      type="month"
+                      aria-label="Mes y año de comparativa"
+                      value={compMonth}
+                      onChange={(e) =>
+                        setCompMonth(e.target.value || todayStr.slice(0, 7))
+                      }
+                      className="px-2.5 py-1.5 rounded-lg border border-[#E6DDF5] bg-white text-xs font-mono-num font-semibold text-[#1F172B] focus:outline-none focus:border-[#7C3AED]"
+                    />
+                  </label>
+                ) : (
+                  <>
+                    <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#55476E]">
+                      <span>Desde:</span>
+                      <input
+                        type="date"
+                        aria-label="Comparativa fecha desde"
+                        value={compRangeDesde}
+                        onChange={(e) =>
+                          setCompRangeDesde(e.target.value || `${compMonth}-01`)
+                        }
+                        className="px-2.5 py-1.5 rounded-lg border border-[#E6DDF5] bg-white text-xs font-mono-num font-semibold text-[#1F172B] focus:outline-none focus:border-[#7C3AED]"
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#55476E]">
+                      <span>Hasta:</span>
+                      <input
+                        type="date"
+                        aria-label="Comparativa fecha hasta"
+                        value={compRangeHasta}
+                        onChange={(e) =>
+                          setCompRangeHasta(e.target.value || todayStr)
+                        }
+                        className="px-2.5 py-1.5 rounded-lg border border-[#E6DDF5] bg-white text-xs font-mono-num font-semibold text-[#1F172B] focus:outline-none focus:border-[#7C3AED]"
+                      />
+                    </label>
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!compUseCustomRange) {
+                      const bounds = getMonthDateBounds(compMonth || todayStr.slice(0, 7));
+                      setCompRangeDesde(bounds.start);
+                      setCompRangeHasta(
+                        compMonth === todayStr.slice(0, 7) ? todayStr : bounds.end
+                      );
+                    }
+                    setCompUseCustomRange((prev) => !prev);
+                  }}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors ${
+                    compUseCustomRange
+                      ? 'border-[#7C3AED] bg-[#7C3AED] text-white'
+                      : 'border-[#E6DDF5] bg-white hover:bg-[#F3ECFC] text-[#5B21B6]'
+                  }`}
+                >
+                  <CalendarRange className="h-3.5 w-3.5" />
+                  {compUseCustomRange ? 'Usar mes completo' : 'Rango personalizado'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#E6DDF5] text-[11px] font-semibold text-[#5B21B6] font-mono-num self-start xl:self-auto">
+            <Clock className="h-3.5 w-3.5 text-[#DB2777] shrink-0" />
+            <span>{comparativaPeriod.subtitle}</span>
+          </div>
+        </div>
+
+        {/* Clean Visual Bars with Clickable Day-by-Day Audited Breakdown */}
         <div className="space-y-3 pt-1">
-          {sortedSummaries.map((item, idx) => {
+          {sortedComparativaSummaries.map((item, idx) => {
             const metric = getChartValue(item);
-            const isSelected = selectedSucursalId === item.sucursal.id;
+            const isExpanded = expandedRankingBranchId === item.sucursal.id;
 
             const barColor =
               metric.tone === 'danger'
@@ -1445,71 +1832,234 @@ export const RankingView: React.FC<RankingViewProps> = ({
             return (
               <div
                 key={item.sucursal.id}
-                onClick={() =>
-                  onSelectSucursal(
-                    isSelected ? 'todas' : item.sucursal.id
-                  )
-                }
-                className={`group rounded-xl p-3.5 border transition-colors cursor-pointer ${
-                  isSelected
-                    ? 'bg-[#FAF5FF] border-[#C4B5FD]'
+                className={`rounded-xl border transition-colors ${
+                  isExpanded
+                    ? 'bg-[#FAF5FF] border-[#7C3AED]'
                     : 'bg-[#FCFAFE] border-[#EFE9F8] hover:border-[#D8CCF0]'
                 }`}
               >
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span
-                      className={`font-mono-num text-xs font-semibold w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
-                        idx === 0
-                          ? 'bg-[#FDF2F8] text-[#BE185D]'
-                          : 'bg-[#F3ECFC] text-[#5B21B6]'
-                      }`}
-                    >
-                      #{idx + 1}
-                    </span>
-                    <div className="min-w-0">
-                      <span className="text-sm font-semibold text-[#1F172B]">
-                        {item.sucursal.nombre}
+                <div
+                  role="button"
+                  tabIndex={0}
+                  aria-expanded={isExpanded}
+                  onClick={() =>
+                    setExpandedRankingBranchId((prev) =>
+                      prev === item.sucursal.id ? null : item.sucursal.id
+                    )
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setExpandedRankingBranchId((prev) =>
+                        prev === item.sucursal.id ? null : item.sucursal.id
+                      );
+                    }
+                  }}
+                  className="p-3.5 cursor-pointer"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span
+                        className={`font-mono-num text-xs font-semibold w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
+                          idx === 0
+                            ? 'bg-[#FDF2F8] text-[#BE185D]'
+                            : 'bg-[#F3ECFC] text-[#5B21B6]'
+                        }`}
+                      >
+                        #{idx + 1}
                       </span>
-                      <span className="text-xs text-[#7A6B93] ml-2">
-                        · {item.sucursal.responsable_caja}
+                      <div className="min-w-0">
+                        <span className="text-sm font-semibold text-[#1F172B]">
+                          {item.sucursal.nombre}
+                        </span>
+                        <span className="text-xs text-[#7A6B93] ml-2">
+                          · {item.sucursal.responsable_caja}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3 text-xs shrink-0">
+                      <span className="font-mono-num font-medium text-[#1F172B]">
+                        {metric.display}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 font-medium ${
+                          metric.tone === 'danger'
+                            ? 'text-[#BE123C]'
+                            : metric.tone === 'warn'
+                              ? 'text-[#B45309]'
+                              : 'text-[#15803D]'
+                        }`}
+                      >
+                        {metric.tone === 'danger' ? (
+                          <AlertTriangle className="h-3.5 w-3.5" />
+                        ) : metric.tone === 'warn' ? (
+                          <MinusCircle className="h-3.5 w-3.5" />
+                        ) : (
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                        )}
+                        {metric.status}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#6D28D9]">
+                        {isExpanded ? (
+                          <>
+                            Ocultar días
+                            <ChevronUp className="h-3.5 w-3.5" />
+                          </>
+                        ) : (
+                          <>
+                            Ver días
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          </>
+                        )}
                       </span>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3 text-xs shrink-0">
-                    <span className="font-mono-num font-medium text-[#1F172B]">
-                      {metric.display}
-                    </span>
-                    <span
-                      className={`inline-flex items-center gap-1 font-medium ${
-                        metric.tone === 'danger'
-                          ? 'text-[#BE123C]'
-                          : metric.tone === 'warn'
-                            ? 'text-[#B45309]'
-                            : 'text-[#15803D]'
-                      }`}
-                    >
-                      {metric.tone === 'danger' ? (
-                        <AlertTriangle className="h-3.5 w-3.5" />
-                      ) : metric.tone === 'warn' ? (
-                        <MinusCircle className="h-3.5 w-3.5" />
-                      ) : (
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                      )}
-                      {metric.status}
-                    </span>
+                  <div className="h-2.5 w-full rounded-full bg-[#EFE9F8] overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+                      style={{
+                        width: `${metric.pct <= 0 ? 0 : Math.max(3, Math.min(100, metric.pct))}%`,
+                      }}
+                    />
                   </div>
                 </div>
 
-                <div className="h-2.5 w-full rounded-full bg-[#EFE9F8] overflow-hidden">
-                  <div
-                    className={`h-full rounded-full transition-all duration-300 ${barColor}`}
-                    style={{
-                      width: `${metric.pct <= 0 ? 0 : Math.max(3, Math.min(100, metric.pct))}%`,
-                    }}
-                  />
-                </div>
+                {isExpanded &&
+                  expandedRankingBreakdown &&
+                  expandedRankingBreakdown.summary.sucursal.id === item.sucursal.id && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="border-t border-[#E6DDF5] bg-white rounded-b-xl px-4 py-3.5 space-y-2.5"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-bold text-[#1F172B]">
+                            Desglose auditado día por día — {item.sucursal.nombre}
+                          </p>
+                          <p className="text-[11px] text-[#7A6B93] font-mono-num">
+                            Periodo consultado: {comparativaPeriod.start} al{' '}
+                            {comparativaPeriod.end}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onSelectSucursal(
+                              selectedSucursalId === item.sucursal.id
+                                ? 'todas'
+                                : item.sucursal.id
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E6DDF5] bg-[#FAF8FC] hover:bg-[#F3ECFC] text-[11px] font-semibold text-[#5B21B6] self-start sm:self-auto"
+                        >
+                          {selectedSucursalId === item.sucursal.id
+                            ? 'Ver todas las sucursales'
+                            : 'Enfocar sucursal en panel'}
+                        </button>
+                      </div>
+
+                      {expandedRankingBreakdown.rows.length === 0 ? (
+                        <p className="text-xs text-[#7A6B93] py-2">
+                          Sin llamadas ni movimientos registrados entre{' '}
+                          {comparativaPeriod.start} y {comparativaPeriod.end}.
+                        </p>
+                      ) : (
+                        <>
+                          <div className="overflow-x-auto rounded-lg border border-[#EFE9F8]">
+                            <table className="w-full text-left border-collapse text-xs">
+                              <thead>
+                                <tr className="bg-[#FAF8FC] border-b border-[#EFE9F8] text-[11px] font-semibold text-[#6E5F87]">
+                                  <th className="py-2 px-3">Fecha</th>
+                                  <th className="py-2 px-3 text-right">
+                                    Llamadas realizadas
+                                  </th>
+                                  <th className="py-2 px-3 text-right">
+                                    Actividades
+                                  </th>
+                                  <th className="py-2 px-3 text-right">
+                                    Refrendos ($)
+                                  </th>
+                                  <th className="py-2 px-3 text-right">
+                                    Gastos ($)
+                                  </th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-[#F3EEF9] font-mono-num">
+                                {expandedRankingBreakdown.rows.map((dayRow) => (
+                                  <tr
+                                    key={dayRow.fecha}
+                                    className="hover:bg-[#FCFAFE]"
+                                  >
+                                    <td className="py-2 px-3 text-[#1F172B] font-semibold">
+                                      {dayRow.fecha}{' '}
+                                      <span className="font-sans font-normal text-[#8B7CA5] capitalize">
+                                        ({dayRow.weekdayShort})
+                                      </span>
+                                    </td>
+                                    <td className="py-2 px-3 text-right text-[#5B21B6] font-semibold">
+                                      {dayRow.llamadasRealizadas} llamadas
+                                      {isCreador && dayRow.llamadasVerificadas > 0
+                                        ? ` (${dayRow.llamadasVerificadas} verif.)`
+                                        : ''}
+                                    </td>
+                                    <td className="py-2 px-3 text-right text-[#1F172B]">
+                                      {dayRow.actividadesTotal > 0
+                                        ? `${dayRow.actividadesCompletadas}/${dayRow.actividadesTotal}`
+                                        : '—'}
+                                    </td>
+                                    <td className="py-2 px-3 text-right text-[#15803D]">
+                                      {formatMXN(dayRow.refrendosMonto, 2)}
+                                      {dayRow.refrendosMovs > 0
+                                        ? ` (${dayRow.refrendosMovs})`
+                                        : ''}
+                                    </td>
+                                    <td className="py-2 px-3 text-right text-[#BE123C]">
+                                      {formatMXN(dayRow.gastosMonto, 2)}
+                                      {dayRow.gastosMovs > 0
+                                        ? ` (${dayRow.gastosMovs})`
+                                        : ''}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                              <tfoot>
+                                <tr className="bg-[#FAF5FF] border-t border-[#E6DDF5] font-mono-num font-bold text-[#1F172B]">
+                                  <td className="py-2 px-3 font-sans">
+                                    Total comprobado ({expandedRankingBreakdown.rows.length}{' '}
+                                    día(s))
+                                  </td>
+                                  <td className="py-2 px-3 text-right text-[#5B21B6]">
+                                    {expandedRankingBreakdown.totalLlamadas.toLocaleString(
+                                      'es-MX'
+                                    )}{' '}
+                                    llamadas
+                                  </td>
+                                  <td className="py-2 px-3 text-right">
+                                    {item.actividadesCompletadas}/
+                                    {item.actividadesTotal}
+                                  </td>
+                                  <td className="py-2 px-3 text-right text-[#15803D]">
+                                    {formatMXN(
+                                      expandedRankingBreakdown.totalRefrendos,
+                                      2
+                                    )}
+                                  </td>
+                                  <td className="py-2 px-3 text-right text-[#BE123C]">
+                                    {formatMXN(
+                                      expandedRankingBreakdown.totalGastos,
+                                      2
+                                    )}
+                                  </td>
+                                </tr>
+                              </tfoot>
+                            </table>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
               </div>
             );
           })}

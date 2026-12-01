@@ -200,6 +200,26 @@ export function addDaysYYYYMMDD(yyyyMmDd: string, offsetDays: number): string {
   return `${yy}-${mm}-${dd}`;
 }
 
+export function getMonthDateBounds(ym: string): { start: string; end: string } {
+  const match = String(ym || '').trim().match(/^(\d{4})-(\d{2})$/);
+  if (!match) {
+    const fallbackYm = getTodayLocalYYYYMMDD().slice(0, 7);
+    const [yy, mm] = fallbackYm.split('-').map(Number);
+    const lastDay = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+    return {
+      start: `${fallbackYm}-01`,
+      end: `${fallbackYm}-${String(lastDay).padStart(2, '0')}`,
+    };
+  }
+  const yy = Number(match[1]);
+  const mm = Number(match[2]);
+  const lastDay = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+  return {
+    start: `${match[1]}-${match[2]}-01`,
+    end: `${match[1]}-${match[2]}-${String(lastDay).padStart(2, '0')}`,
+  };
+}
+
 export function formatPercent(value: number, decimals = 1): string {
   return `${value.toFixed(decimals)}%`;
 }
@@ -525,7 +545,13 @@ export function getLlamadaLocalDate(llamada: LlamadaSucursal): string {
   }
   const batchInfo = extractLlamadaBatchInfo(llamada);
   if (batchInfo?.fecha) return batchInfo.fecha;
-  return toLocalYYYYMMDD(llamada.fecha_registro);
+  if (llamada.fecha_registro && String(llamada.fecha_registro).trim()) {
+    return toLocalYYYYMMDD(llamada.fecha_registro);
+  }
+  if (llamada.created_at && String(llamada.created_at).trim()) {
+    return toLocalYYYYMMDD(llamada.created_at);
+  }
+  return '';
 }
 
 export interface DailyBatchSlotSummary {
@@ -1116,16 +1142,33 @@ export function computeBranchSummaries(
   };
 
   const activityDates: string[] = (() => {
-    if (!hasRange) return [todayStr];
-    if (rangeStart && rangeEnd) {
-      const capEnd = rangeEnd > todayStr && rangeStart <= todayStr ? todayStr : rangeEnd;
-      const list = enumerateDateRange(rangeStart, capEnd);
-      return list.length > 0 ? list : [rangeStart];
+    if (hasRange) {
+      if (rangeStart && rangeEnd) {
+        if (rangeStart > todayStr) return [];
+        const capEnd = rangeEnd > todayStr ? todayStr : rangeEnd;
+        const list = enumerateDateRange(rangeStart, capEnd);
+        return list.length > 0 ? list : [rangeStart];
+      }
+      const single = rangeStart || rangeEnd || todayStr;
+      return single > todayStr ? [] : [single];
     }
-    return [rangeStart || rangeEnd || todayStr];
+    if (monthPrefix.length === 7) {
+      const bounds = getMonthDateBounds(monthPrefix);
+      if (bounds.start > todayStr) return [];
+      const capEnd = bounds.end > todayStr ? todayStr : bounds.end;
+      const list = enumerateDateRange(bounds.start, capEnd);
+      return list.length > 0 ? list : [bounds.start];
+    }
+    return [todayStr];
   })();
 
-  const rangeDaysCount = Math.max(1, activityDates.length);
+  const calendarRangeDaysCount = (() => {
+    if (!hasRange) return 1;
+    if (rangeStart && rangeEnd) {
+      return Math.max(1, enumerateDateRange(rangeStart, rangeEnd).length);
+    }
+    return 1;
+  })();
 
   const callsMode = filterOptions?.callsPeriodMode || 'auto';
   const targetCallMonthPrefix =
@@ -1135,15 +1178,19 @@ export function computeBranchSummaries(
         ? (rangeEnd || rangeStart).slice(0, 7)
         : currentMonthPrefix;
   const targetCallDayDate =
-    hasRange && rangeDaysCount === 1
+    hasRange && calendarRangeDaysCount === 1
       ? rangeStart || rangeEnd || todayStr
       : todayStr;
 
-  const isMonthlyRangeAuto =
-    hasRange &&
-    Boolean(rangeStart) &&
-    rangeStart.endsWith('-01') &&
-    (!rangeEnd || rangeStart.slice(0, 7) === rangeEnd.slice(0, 7));
+  const isMonthlyRangeAuto = (() => {
+    if (!hasRange || !rangeStart) return false;
+    if (!rangeStart.endsWith('-01')) return false;
+    if (!rangeEnd) return true;
+    const startYm = rangeStart.slice(0, 7);
+    if (startYm !== rangeEnd.slice(0, 7)) return false;
+    const bounds = getMonthDateBounds(startYm);
+    return rangeEnd === bounds.end || (startYm === currentMonthPrefix && rangeEnd === todayStr);
+  })();
 
   const useMonthlyCalls =
     callsMode === 'mes' ||
@@ -1151,19 +1198,21 @@ export function computeBranchSummaries(
       ((!hasRange && monthPrefix.length === 7) || isMonthlyRangeAuto));
 
   const matchesLlamadaDate = (dateStr: string): boolean => {
+    if (!dateStr) return false;
     if (callsMode === 'dia') return dateStr === targetCallDayDate;
-    if (callsMode === 'mes') {
-      return Boolean(dateStr && dateStr.startsWith(targetCallMonthPrefix));
-    }
     if (hasRange) return matchesRange(dateStr);
-    if (monthPrefix) return Boolean(dateStr && dateStr.startsWith(monthPrefix));
+    if (callsMode === 'mes') {
+      return dateStr.startsWith(targetCallMonthPrefix);
+    }
+    if (monthPrefix) return dateStr.startsWith(monthPrefix);
     return dateStr === todayStr;
   };
 
   const matchesFinanceDate = (dateStr: string): boolean => {
+    if (!dateStr) return false;
     if (hasRange) return matchesRange(dateStr);
-    if (monthPrefix) return Boolean(dateStr && dateStr.startsWith(monthPrefix));
-    return Boolean(dateStr && dateStr.startsWith(currentMonthPrefix));
+    if (monthPrefix) return dateStr.startsWith(monthPrefix);
+    return dateStr.startsWith(currentMonthPrefix);
   };
 
   const cajeraFilter =
@@ -1233,10 +1282,15 @@ export function computeBranchSummaries(
     ).length;
 
     let metaLlamadas = metaLlamadasDiaria;
-    if (useMonthlyCalls) {
-      metaLlamadas = metaLlamadasMes;
-    } else if (callsMode === 'auto' && hasRange && rangeDaysCount > 1) {
-      metaLlamadas = metaLlamadasDiaria * rangeDaysCount;
+    if (callsMode === 'dia') {
+      metaLlamadas = metaLlamadasDiaria;
+    } else if (useMonthlyCalls) {
+      metaLlamadas =
+        !hasRange || isMonthlyRangeAuto
+          ? metaLlamadasMes
+          : metaLlamadasDiaria * calendarRangeDaysCount;
+    } else if (hasRange && calendarRangeDaysCount > 1) {
+      metaLlamadas = metaLlamadasDiaria * calendarRangeDaysCount;
     }
 
     const pctLlamadas =
